@@ -2,6 +2,13 @@ title	Instalador de Switchroot Linux	Switchroot Linux installer	Установщ
 install	Preparar una microSD	Prepare a microSD card	Подготовить карту microSD
 devices	Detectar dispositivos	Scan for devices	Найти устройства
 change_language	Cambiar idioma	Change language	Сменить язык
+resume	Continuar trabajo anterior	Resume previous work	Продолжить предыдущую работу
+resume_path	Pega o arrastra la carpeta del trabajo guardado (Enter para volver):	Paste or drag in the saved work folder (Enter to go back):	Вставьте путь или перетащите папку сохранённой работы (Enter — назад):
+resume_no_card	Conecta una SD compatible de la misma capacidad que la imagen guardada.	Connect a compatible SD card with the same capacity as the saved image.	Подключите совместимую карту SD той же ёмкости, что и сохранённый образ.
+resume_checking	Verificando la imagen guardada en %s	Verifying the saved image in %s	Проверка сохранённого образа в %s
+checkpoint_hashing	Calculando el SHA-256 de la imagen para guardar el trabajo.	Calculating the image SHA-256 to save this work.	Вычисление SHA-256 образа для сохранения работы.
+checkpoint_invalid	La carpeta no contiene una imagen guardada válida. Comprueba que conserva checkpoint.json y switchroot.img.	The folder does not contain a valid saved image. Check that it still contains checkpoint.json and switchroot.img.	В папке нет действительного сохранённого образа. Проверьте наличие checkpoint.json и switchroot.img.
+work_saved	Trabajo guardado en %s. Usa «Continuar trabajo anterior» para retomarlo.	Work saved in %s. Choose “Resume previous work” to continue.	Работа сохранена в %s. Для продолжения выберите «Продолжить предыдущую работу».
 exit	Salir	Exit	Выход
 back	Volver al menú principal	Back to the main menu	Вернуться в главное меню
 rescan	Volver a detectar dispositivos	Scan again	Повторить поиск устройств
@@ -42,13 +49,22 @@ layout_available	Espacio disponible para las dos particiones: %s MiB.	Space avai
 unallocated	Espacio sin asignar: %s MiB.	Unallocated space: %s MiB.	Нераспределённое место: %s МиБ.
 partition_layout	Las particiones deben caber en los %s MiB disponibles y respetar los mínimos de FAT32 (256 MiB) y EXT4 (4096 MiB).	The partitions must fit within %s MiB and meet the minimums for FAT32 (256 MiB) and EXT4 (4096 MiB).	Разделы должны помещаться в %s МиБ и быть не меньше 256 МиБ для FAT32 и 4096 МиБ для EXT4.
 mbr_size	La capacidad está fuera del rango MBR.	The capacity is outside the MBR size limit.	Ёмкость превышает ограничение MBR.
-install_brew	Instala Homebrew y ejecuta: brew install %s	Install Homebrew and run: brew install %s	Установите Homebrew и выполните brew install %s.
-install_deps	Instala las dependencias con: brew install %s	Install the dependencies with: brew install %s	Установите зависимости командой brew install %s.
+brew_helper_missing	Falta homebrew-deps.sh. Ponlo junto a los instaladores.	homebrew-deps.sh is missing. Keep it alongside the installers.	Файл homebrew-deps.sh не найден. Поместите его рядом с установщиками.
+brew_bootstrap	No se encontró Homebrew. Iniciando el instalador oficial de Homebrew.	Homebrew was not found. Starting the official Homebrew installer.	Homebrew не найден. Запускается официальный установщик Homebrew.
+brew_failed	No se pudo instalar Homebrew. Revisa la salida anterior y vuelve a ejecutar el instalador.	Homebrew installation failed. Review the output above and run the installer again.	Не удалось установить Homebrew. Проверьте сообщения выше и запустите установщик снова.
+brew_installing	Instalando los paquetes de Homebrew que faltan: %s	Installing missing Homebrew formulas: %s	Установка недостающих пакетов Homebrew: %s
+brew_formula_failed	No se encontraron las herramientas requeridas después de ejecutar Homebrew: %s	The required tools were unavailable after running Homebrew: %s	После запуска Homebrew необходимые инструменты недоступны: %s
 manifest_failed	No se pudo descargar la lista oficial de sumas.	Could not download the official checksum list.	Не удалось загрузить официальный список контрольных сумм.
 no_checked_releases	No se encontró ninguna imagen con suma oficial.	No images with official checksums were found.	Не найдено ни одного образа с официальной контрольной суммой.
 temp_failed	No se pudo crear el directorio temporal.	Could not create the temporary directory.	Не удалось создать временный каталог.
 operation_failed	Falló una operación del instalador.	An installer operation failed.	Не удалось выполнить операцию установщика.
-space_required	Espacio temporal insuficiente. Se necesitan al menos dos veces la capacidad de la SD más 2 GiB.	Insufficient temporary space. You need at least twice the SD card capacity plus 2 GiB.	Мало места для временных файлов. Нужно не менее удвоенной ёмкости карты SD плюс 2 ГиБ.
+archive_size_failed	No se pudo calcular el tamaño del archivo descomprimido.	Could not determine the archive's unpacked size.	Не удалось определить размер распакованного архива.
+space_probe	No se pudo consultar el espacio libre en %s.	Could not check the free space in %s.	Не удалось проверить свободное место в %s.
+space_required	Espacio insuficiente para %s en %s. Se necesitan %s MiB libres y hay %s MiB.	Not enough space to %s in %s. Required: %s MiB free. Available: %s MiB.	Недостаточно места для операции «%s» в %s. Требуется %s МиБ, доступно %s МиБ.
+space_extract	extraer la distribución	extract the distribution	распаковка дистрибутива
+space_merge	unir los fragmentos de Linux	join the Linux image parts	объединение частей образа Linux
+space_partitions	preparar las particiones	prepare the partitions	подготовка разделов
+space_image	crear la imagen final	build the final image	создание итогового образа
 downloading	Descargando %s	Downloading %s	Загрузка %s
 checksum_bad	La suma oficial de la distribución no coincide.	The distribution checksum does not match the official checksum.	Контрольная сумма дистрибутива не совпадает с официальной.
 checksum_ok	Suma oficial %s verificada.	Official %s checksum verified.	Официальная контрольная сумма %s подтверждена.
@@ -72,11 +88,18 @@ recheck_failed	No se pudo volver a consultar el estado de la SD.	Could not check
 card_changed	La tarjeta cambió o dejó de cumplir los requisitos.	The card changed or no longer meets the requirements.	Карта изменилась или перестала соответствовать требованиям.
 target	Destino: %s	Target: %s	Устройство: %s
 erase_warning	ATENCIÓN: se borrará todo el contenido de la tarjeta seleccionada.	WARNING: All data on the selected card will be erased.	ВНИМАНИЕ: все данные на выбранной карте будут удалены.
-erase_word	BORRAR	ERASE	СТЕРЕТЬ
-confirm	Escribe %s para continuar: 	Type %s to continue: 	Для продолжения введите %s: 
+yes	Sí	Yes	Да
+no	No	No	Нет
+yes_no_prompt	Selecciona 1 o 2 (Enter usa %s):	Choose 1 or 2 (Enter uses %s):	Выберите 1 или 2 (Enter — %s):
+confirm_write	¿Borrar por completo %s y grabar la imagen con FAT32 y Linux?	Erase %s completely and write the FAT32 and Linux image?	Полностью стереть %s и записать образ с FAT32 и Linux?
+verify_image_prompt	¿Comprobar el SHA-256 de la imagen guardada antes de grabar?	Verify the saved image's SHA-256 before writing?	Проверить SHA-256 сохранённого образа перед записью?
+verify_card_prompt	¿Leer toda la tarjeta y comprobar el SHA-256 después de grabar?	Read back the entire card and verify its SHA-256 after writing?	Прочитать всю карту и проверить SHA-256 после записи?
+write_helper_missing	Falta write-sd.sh. Ponlo junto a los instaladores.	write-sd.sh is missing. Keep it alongside the installers.	Файл write-sd.sh не найден. Поместите его рядом с установщиками.
 raw_missing	El dispositivo de lectura y escritura de la SD ya no existe.	The SD card device is no longer available.	Устройство карты SD больше недоступно.
-writing	Escribiendo la SD. No retires la tarjeta. Ctrl+T muestra el progreso.	Writing the SD card. Keep it inserted. Ctrl+T shows progress.	Запись карты SD. Не извлекайте карту. Ctrl+T показывает ход записи.
+writing	Grabando la imagen y la tabla de particiones en %s. Mantén insertada la tarjeta.	Writing the image and partition table to %s. Keep the card inserted.	Запись образа и таблицы разделов на %s. Не извлекайте карту.
+syncing	Esperando a que terminen las escrituras pendientes.	Waiting for pending writes to finish.	Ожидание завершения операций записи.
 verifying	Verificando el SHA-256 de toda la tarjeta.	Verifying the SHA-256 checksum of the entire card.	Проверка контрольной суммы SHA-256 всей карты.
 read_failed	Falló la lectura de la SD durante la verificación.	Reading the SD card failed during verification.	Не удалось прочитать карту SD при проверке.
 verify_failed	El SHA-256 leído de la tarjeta no coincide con la imagen.	The card's SHA-256 checksum does not match the image.	Контрольная сумма SHA-256 карты не совпадает с суммой образа.
 done	SD preparada y verificada. Inserta la tarjeta en la Switch e inicia Hekate.	The SD card is ready and verified. Insert it into the Switch and launch Hekate.	Карта SD готова и проверена. Вставьте её в Switch и запустите Hekate.
+done_unverified	SD grabada y expulsada. Inserta la tarjeta en la Switch e inicia Hekate.	The SD card was written and ejected. Insert it into the Switch and launch Hekate.	Запись завершена, карта SD извлечена. Вставьте её в Switch и запустите Hekate.

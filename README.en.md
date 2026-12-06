@@ -18,8 +18,10 @@ Choose Ubuntu 22.04 Jammy, Kubuntu 24.04 Noble, or Ubuntu Unity 24.04 Noble. The
 
 - macOS and a native or USB SD card reader. Use a microSD-to-SD adapter if needed. USB readers work when macOS reports the card as removable media. The menu excludes internal Mac storage and USB drives that macOS reports as fixed.
 - A microSD card of 16 GB or larger. Back it up first. Installation erases everything on the card.
-- Internet access, administrator privileges to write the card, and free temporary space equal to twice the card capacity plus 2 GiB. Allow about 35 GB for a nominal 16 GB card. When downloading the distribution, set `TMPDIR` to use another volume.
-- [Homebrew](https://brew.sh/) and the formulas below.
+- Internet access, administrator privileges to write the card, and temporary space on the working volume. At each stage, the installer checks the space required based on the unpacked archive and partition sizes. When downloading the distribution, set `TMPDIR` to use another volume.
+- The installer checks the tools below before building the image and installs any missing formulas. If Homebrew is absent, it launches the official installer, which may ask for confirmation and administrator access. [Homebrew installation](https://brew.sh/)
+
+To install the formulas manually, run the following command.
 
 ```sh
 brew install e2fsprogs sevenzip mtools jq
@@ -32,17 +34,17 @@ brew install e2fsprogs sevenzip mtools jq
 | `mtools` | Format and populate the FAT32 partition. |
 | `jq` | Read data from `diskutil` and the GitHub API. |
 
-The shell installer uses the Bash included with macOS. The original Python installer requires Python 3 and the first three Homebrew formulas. It uses only Python's standard library. [Python installer](flash-sd-on-macos.py) · [requirements.txt](requirements.txt)
+The shell installer uses the Bash included with macOS and uses the system `jq` when available. The Python installer requires Python 3 and the first three formulas. Both use the shared dependency checker. [Python installer](flash-sd-on-macos.py) · [homebrew-deps.sh](homebrew-deps.sh) · [requirements.txt](requirements.txt)
 
 ## Installation
 
-1. Insert the microSD card and check that macOS detects it as compatible.
+1. Insert the microSD card and, if `jq` is already available, check that macOS detects the card as compatible. If `jq` is missing, you can go straight to the interactive menu to install it.
 
    ```sh
    ./flash-sd-on-macos.sh --list
    ```
 
-2. Run the installer as your regular user and select **Español**, **English**, or **Русский**. The main menu lets you prepare a microSD card, scan for devices, change the language, or exit.
+2. Run the installer as your regular user and select **Español**, **English**, or **Русский**. The main menu lets you prepare a microSD card, scan for devices, change the language, resume previous work, or exit.
 
    ```sh
    ./flash-sd-on-macos.sh
@@ -54,8 +56,16 @@ The shell installer uses the Bash included with macOS. The original Python insta
 
    If you already downloaded the distribution, choose **I already have the .7z file** in the release menu and paste its path. The path can contain spaces or point to another volume. Keep the original filename so it matches the official checksum list. The installer verifies and extracts the archive in a temporary folder next to the `.7z` on the same volume and preserves the original. It still needs internet access to fetch the official checksums and download Hekate.
 
-4. Check the target and partition sizes. Type the exact confirmation phrase shown with your actual disk identifier. For example, `ERASE diskN` in English, `BORRAR diskN` in Spanish, or `СТЕРЕТЬ diskN` in Russian. The script requests administrator access through `sudo`, rechecks the target, and verifies the entire card's SHA-256 checksum before ejecting it.
+4. Check the target and partition sizes. Choose **1. Yes** to erase the selected card and write the image, or **2. No** to keep the prepared work. **Enter** chooses **No**. The installer rechecks the target, writes the partition table and data with a progress bar, then asks whether to read back the card and verify its SHA-256 before ejecting it.
 5. Insert the card into the Switch and launch Hekate using your usual method. The card includes `payload.bin`. In Hekate, open **More Configs** and select the Linux entry. If you used `--autoboot`, Hekate starts Linux automatically.
+
+## Resume previous work
+
+Once the image is ready, the installer saves `checkpoint.json` alongside `switchroot.img`. If you cancel or writing fails, it keeps the folder and shows its path. You can move the folder elsewhere for safekeeping.
+
+Open either installer, choose **Resume previous work**, then paste or drag the folder into Terminal. Select a compatible microSD card of the same capacity. You can verify the saved image's SHA-256 or skip that check. The installer uses the prepared partitions and boot settings. Resuming from a saved folder keeps that folder intact.
+
+During a new preparation, the installer removes temporary copies and intermediate files as they stop being needed. It preserves the original distribution archive.
 
 ## Options
 

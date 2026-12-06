@@ -11,8 +11,9 @@ FAT_START=2048
 MIN_FAT_MIB=256
 MIN_LINUX_MIB=4096
 MAX_MBR_SECTORS=4294967295
-BREW_DEPS='e2fsprogs sevenzip mtools jq'
-catalog=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/installer-messages.tsv
+CHECKPOINT=checkpoint.json
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+catalog=$project_dir/installer-messages.tsv
 if [[ ! -r $catalog ]]; then
     printf '%s\n' 'Missing installer-messages.tsv. Keep it alongside the installer.' >&2
     exit 1
@@ -50,6 +51,22 @@ die() {
 cancel() {
     say cancelled
     exit 0
+}
+
+confirm_yes_no() {
+    local question=$1 default=$2 answer
+    shift 2
+    say "$question" "$@"
+    while :; do
+        printf ' 1. %s | 2. %s\n' "$(msg yes)" "$(msg no)"
+        printf '%s ' "$(msg yes_no_prompt "$default")"
+        read -r answer || return 1
+        case ${answer:-$default} in
+            1) return 0 ;;
+            2) return 1 ;;
+            *) say invalid_choice ;;
+        esac
+    done
 }
 
 usage() {
@@ -233,16 +250,9 @@ select_layout() {
     show_layout
 }
 
-brew_tool() {
-    local prefix
-    prefix=$(brew --prefix "$1") || return 1
-    if [[ -x $prefix/bin/$2 ]]; then
-        printf '%s\n' "$prefix/bin/$2"
-    elif [[ -x $prefix/sbin/$2 ]]; then
-        printf '%s\n' "$prefix/sbin/$2"
-    else
-        return 1
-    fi
+brew_dependencies() {
+    [[ -r $project_dir/homebrew-deps.sh ]] || die brew_helper_missing
+    /bin/bash "$project_dir/homebrew-deps.sh" "$1" "$lang"
 }
 
 fetch() {
@@ -254,25 +264,47 @@ checksum() {
     /usr/bin/openssl dgst "-sha$1" -r | awk 'NR == 1 {print $1}'
 }
 
+require_space() {
+    local directory=$1 required=$2 stage=$3 free_kib
+    (( required > 0 )) || return 0
+    free_kib=$(df -kP "$directory" | awk 'NR == 2 {print $4}') || die space_probe "$directory"
+    [[ $free_kib =~ ^[0-9]+$ ]] || die space_probe "$directory"
+    if (( free_kib * 1024 < required )); then
+        die space_required "$(msg "$stage")" "$directory" "$(((required + MIB - 1) / MIB))" "$((free_kib / 1024))"
+    fi
+}
+
+archive_expanded_size() {
+    "$1" l -slt -ba "$2" | awk -F ' = ' '
+        $1 == "Size" && $2 ~ /^[0-9]+$/ { bytes += $2 }
+        END { if (bytes <= 0) exit 1; printf "%.0f\n", bytes }
+    '
+}
+
+normalize_path() {
+    local path=$1
+    path=${path#"${path%%[![:space:]]*}"}
+    path=${path%"${path##*[![:space:]]}"}
+    # Try the literal path before decoding quotes or escapes from a Terminal drop.
+    if [[ ! -e $path && ( $path == \'*\' || $path == \"*\" ) ]]; then
+        path=${path:1:${#path}-2}
+    fi
+    if [[ $path == \~/* ]]; then
+        path=$HOME/${path:2}
+    fi
+    if [[ ! -e $path && $path == *\\* ]]; then
+        path=$(printf '%s\n' "$path" | sed -E 's/\\(.)/\1/g')
+    fi
+    printf '%s' "$path"
+}
+
 choose_local_archive() {
     local path index
     while :; do
         msg local_path
         IFS= read -r path || cancel
-        path=${path#"${path%%[![:space:]]*}"}
-        path=${path%"${path##*[![:space:]]}"}
+        path=$(normalize_path "$path")
         [[ -n $path ]] || return 1
-
-        # Try the literal path before decoding quotes or escapes from a Terminal drop.
-        if [[ ! -f $path && ( $path == \'*\' || $path == \"*\" ) ]]; then
-            path=${path:1:${#path}-2}
-        fi
-        if [[ $path == \~/* ]]; then
-            path=$HOME/${path:2}
-        fi
-        if [[ ! -f $path && $path == *\\* ]]; then
-            path=$(printf '%s\n' "$path" | sed -E 's/\\(.)/\1/g')
-        fi
         if [[ ! -f $path || ! -r $path ]]; then
             say local_unreadable
             continue
@@ -286,6 +318,58 @@ choose_local_archive() {
         done
         say local_not_listed "${path##*/}"
     done
+}
+
+choose_resume_directory() {
+    local path directory details
+    while :; do
+        printf '%s ' "$(msg resume_path)"
+        IFS= read -r path || cancel
+        path=$(normalize_path "$path")
+        [[ -n $path ]] || return 1
+        if ! directory=$(cd -- "$path" 2>/dev/null && pwd -P) ||
+           ! [[ -f $directory/$CHECKPOINT && -r $directory/$CHECKPOINT &&
+                -f $directory/switchroot.img && -r $directory/switchroot.img ]]; then
+            say checkpoint_invalid
+            continue
+        fi
+        details=$("$jq" -ers '
+            def nonnegative_integer: type == "number" and . >= 0 and . == floor;
+            select(length == 1) | .[0] | select(type == "object" and .version == 1)
+            | select(all(.total_size, .fat_mib, .linux_mib; nonnegative_integer))
+            | select(.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+            | select(.total_size >= 8589934592 and .total_size % 512 == 0
+                     and .total_size / 512 <= 4294967295
+                     and .fat_mib >= 256 and .linux_mib >= 4096
+                     and 1 + .fat_mib + .linux_mib <= (.total_size / 1048576 | floor))
+            | [.total_size, .fat_mib, .linux_mib, .sha256] | @tsv
+        ' "$directory/$CHECKPOINT" 2>/dev/null) || { say checkpoint_invalid; continue; }
+        IFS=$'\t' read -r resume_total resume_fat resume_linux resume_sha <<< "$details"
+        if [[ $(stat -f %z "$directory/switchroot.img" 2>/dev/null) != "$resume_total" ]]; then
+            say checkpoint_invalid
+            resume_total=
+            continue
+        fi
+        resume_directory=$directory
+        return 0
+    done
+}
+
+save_checkpoint() {
+    # shellcheck disable=SC2016
+    "$jq" -n --argjson total_size "$total_size" --argjson fat_mib "$fat_mib" \
+        --argjson linux_mib "$linux_mib" --arg sha256 "$expected" \
+        '{version: 1, total_size: $total_size, fat_mib: $fat_mib, linux_mib: $linux_mib, sha256: $sha256}' \
+        > "$work/$CHECKPOINT.tmp"
+    mv -- "$work/$CHECKPOINT.tmp" "$work/$CHECKPOINT"
+}
+
+cleanup_work() {
+    if [[ -f $work/$CHECKPOINT && $flash_complete == 0 ]]; then
+        say work_saved "$work"
+    else
+        rm -rf -- "$work"
+    fi
 }
 
 check_ext4() {
@@ -359,20 +443,25 @@ if [[ -n $linux_mib ]]; then
     (( linux_mib >= MIN_LINUX_MIB )) || die size_min EXT4 "$MIN_LINUX_MIB"
 fi
 [[ $(uname -s) == Darwin ]] || die mac_only
-jq=$(command -v jq) || die install_jq
+jq=
 
 scan_cards() {
+    local card capacity=${1-}
     cards=$(eligible_cards) || die scan_failed
     card_data=()
     card_labels=()
     while IFS= read -r card; do
         [[ -n $card ]] || continue
+        if [[ -n $capacity && $("$jq" -r '.TotalSize' <<< "$card") != "$capacity" ]]; then
+            continue
+        fi
         card_data+=("$card")
         card_labels+=("$(card_label "$card")")
     done <<< "$cards"
 }
 
 if (( list_only )); then
+    jq=$(brew_dependencies jq-existing) || die install_jq
     scan_cards
     [[ -n $cards ]] || die no_cards
     printf '%s\n' "${card_labels[@]}"
@@ -384,21 +473,33 @@ if (( ! language_requested )); then
 fi
 while :; do
     show_banner
-    choose "$(msg install)" "$(msg devices)" "$(msg change_language)" "$(msg exit)"
+    choose "$(msg install)" "$(msg devices)" "$(msg change_language)" "$(msg resume)" "$(msg exit)"
     action=$choice
+    resume_directory=
+    resume_total=
     case $action in
         2) select_language; continue ;;
-        3) exit 0 ;;
+        4) exit 0 ;;
     esac
+    if [[ -z $jq ]]; then
+        jq=$(brew_dependencies jq) || exit 1
+    fi
+    if (( action == 3 )); then
+        choose_resume_directory || continue
+    fi
 
     while :; do
-        scan_cards
+        scan_cards "$resume_total"
         printf '\n'
         say device_summary "${#card_data[@]}"
         device_options=()
-        if [[ -z $cards ]]; then
-            say no_cards
-        elif (( action == 0 )); then
+        if (( ${#card_data[@]} == 0 )); then
+            if [[ -n $resume_total ]]; then
+                say resume_no_card
+            else
+                say no_cards
+            fi
+        elif (( action != 1 )); then
             device_options=("${card_labels[@]}")
         else
             printf '  %s\n' "${card_labels[@]}"
@@ -421,211 +522,245 @@ total_size=$("$jq" -r '.TotalSize' <<< "$original")
 total_sectors=$((total_size / SECTOR))
 (( total_sectors <= MAX_MBR_SECTORS )) || die mbr_size
 usable_mib=$((total_size / MIB - FAT_START * SECTOR / MIB))
-printf '\n'
-select_layout
-fat_sectors=$((fat_mib * MIB / SECTOR))
-linux_sectors=$((linux_mib * MIB / SECTOR))
 
-command -v brew >/dev/null || die install_brew "$BREW_DEPS"
-if ! e2fsck=$(brew_tool e2fsprogs e2fsck) ||
-   ! resize2fs=$(brew_tool e2fsprogs resize2fs) ||
-   ! e2label=$(brew_tool e2fsprogs e2label) ||
-   ! sevenzip=$(brew_tool sevenzip 7zz) ||
-   ! mformat=$(brew_tool mtools mformat) ||
-   ! mcopy=$(brew_tool mtools mcopy); then
-    die install_deps "$BREW_DEPS"
-fi
+prepare_image() {
+    printf '\n'
+    select_layout
+    local fat_sectors=$((fat_mib * MIB / SECTOR))
+    local linux_sectors=$((linux_mib * MIB / SECTOR))
+    local dependencies
+    dependencies=$(brew_dependencies partition) || exit 1
+    IFS=$'\t' read -r e2fsck resize2fs e2label sevenzip mformat mcopy <<< "$dependencies"
 
-distros=('Ubuntu 22.04 Jammy' 'Kubuntu 24.04 Noble' 'Ubuntu Unity 24.04 Noble')
-folders=(ubuntu-jammy ubuntu-noble ubuntu-noble)
-prefixes=(theofficialgman-ubuntu-jammy theofficialgman-kubuntu-noble theofficialgman-ubuntu-unity-noble)
-say distribution
-choose "${distros[@]}"
-distro=${distros[choice]}
-release_url=$BASE/${folders[choice]}
-release_pattern="^${prefixes[choice]}-[A-Za-z0-9._-]+\.7z$"
-manifest=$(fetch -sS "$release_url/hashes.txt") || die manifest_failed
-releases=()
-release_hashes=()
-while IFS=$' \t' read -r hash file; do
-    file=${file#\*}
-    if [[ $file =~ $release_pattern && $hash =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
-        releases+=("$file")
-        release_hashes+=("$hash")
+    distros=('Ubuntu 22.04 Jammy' 'Kubuntu 24.04 Noble' 'Ubuntu Unity 24.04 Noble')
+    folders=(ubuntu-jammy ubuntu-noble ubuntu-noble)
+    prefixes=(theofficialgman-ubuntu-jammy theofficialgman-kubuntu-noble theofficialgman-ubuntu-unity-noble)
+    say distribution
+    choose "${distros[@]}"
+    distro=${distros[choice]}
+    release_url=$BASE/${folders[choice]}
+    release_pattern="^${prefixes[choice]}-[A-Za-z0-9._-]+\.7z$"
+    manifest=$(fetch -sS "$release_url/hashes.txt") || die manifest_failed
+    releases=()
+    release_hashes=()
+    while IFS=$' \t' read -r hash file; do
+        file=${file#\*}
+        if [[ $file =~ $release_pattern && $hash =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+            releases+=("$file")
+            release_hashes+=("$hash")
+        fi
+    done <<< "$(printf '%s\n' "$manifest" | tr -d '\r' | sort -rk2)"
+    [[ -n ${releases[0]-} ]] || die no_checked_releases
+    local_archive=
+    while :; do
+        say release
+        choose "${releases[@]}" "$(msg local_archive)"
+        if (( choice < ${#releases[@]} )) || choose_local_archive; then
+            break
+        fi
+    done
+    archive_name=${releases[choice]}
+    expected=${release_hashes[choice]}
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    algorithm=256
+    if (( ${#expected} == 40 )); then
+        algorithm=1
     fi
-done <<< "$(printf '%s\n' "$manifest" | tr -d '\r' | sort -rk2)"
-[[ -n ${releases[0]-} ]] || die no_checked_releases
-local_archive=
-while :; do
-    say release
-    choose "${releases[@]}" "$(msg local_archive)"
-    if (( choice < ${#releases[@]} )) || choose_local_archive; then
-        break
-    fi
-done
-archive_name=${releases[choice]}
-expected=${release_hashes[choice]}
-expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
-algorithm=256
-if (( ${#expected} == 40 )); then
-    algorithm=1
-fi
 
-work_parent=${TMPDIR:-/tmp}
-if [[ -n $local_archive ]]; then
-    work_parent=$(cd -- "$(dirname -- "$local_archive")" && pwd -P) || die temp_failed
-fi
-work=$(mktemp -d "$work_parent/switchroot.XXXXXXXX") || die temp_failed
-trap 'rm -rf -- "$work"' EXIT
+    work_parent=${TMPDIR:-/tmp}
+    if [[ -n $local_archive ]]; then
+        work_parent=$(cd -- "$(dirname -- "$local_archive")" && pwd -P) || die temp_failed
+    fi
+    work=$(mktemp -d "$work_parent/switchroot.XXXXXXXX") || die temp_failed
+    flash_complete=0
+    trap cleanup_work EXIT
+
+    archive=$work/$archive_name
+    if [[ -n $local_archive ]]; then
+        say using_local "$archive_name"
+        say work_directory "$work"
+        /bin/cp -c -- "$local_archive" "$archive" || die local_copy_failed
+    else
+        say downloading "$distro ($archive_name)"
+        fetch --output "$archive" "$release_url/$archive_name"
+    fi
+    [[ $(checksum "$algorithm" < "$archive") == "$expected" ]] || die checksum_bad
+    if (( algorithm == 1 )); then
+        say checksum_ok SHA-1
+    else
+        say checksum_ok SHA-256
+    fi
+    local expanded_size
+    expanded_size=$(archive_expanded_size "$sevenzip" "$archive") || die archive_size_failed
+    require_space "$work" "$expanded_size" space_extract
+    "$sevenzip" x -y "-o$work/distro" "$archive"
+    rm -- "$archive"
+
+    install_paths=$work/install-paths
+    find "$work/distro" -type d -path '*/switchroot/install' -print0 > "$install_paths"
+    {
+        IFS= read -r -d '' install || die install_dir_missing
+        if IFS= read -r -d '' _; then
+            die install_dir_multiple
+        fi
+    } < "$install_paths"
+    root=${install%/switchroot/install}
+    [[ -d $root/bootloader ]] || die missing_component bootloader
+
+    linux=$work/linux.raw
+    shopt -s nullglob
+    chunks=("$install"/l4t.[0-9][0-9])
+    (( ${#chunks[@]} )) || die no_chunks
+    local merged_size=0 chunk_size
+    i=0
+    for chunk in "${chunks[@]}"; do
+        printf -v expected_chunk 'l4t.%02d' "$i"
+        [[ ${chunk##*/} == "$expected_chunk" && -s $chunk ]] || die bad_chunks
+        chunk_size=$(stat -f %z "$chunk")
+        merged_size=$((merged_size + chunk_size))
+        i=$((i + 1))
+    done
+    say merging "${chunks[0]##*/}"
+    mv -- "${chunks[0]}" "$linux"
+    for chunk in "${chunks[@]:1}"; do
+        chunk_size=$(stat -f %z "$chunk")
+        require_space "$work" "$chunk_size" space_merge
+        say merging "${chunk##*/}"
+        cat "$chunk" >> "$linux"
+        rm -- "$chunk"
+    done
+    magic=$(od -An -tx1 -j 1080 -N 2 "$linux" | tr -d '[:space:]')
+    [[ $magic == 53ef ]] || die ext4_magic
+
+    stage=$work/fat-files
+    mkdir "$stage"
+    rm -rf -- "$install"
+    mv -- "$root/bootloader" "$root/switchroot" "$stage/"
+    rm -rf -- "$work/distro"
+
+    say downloading Hekate
+    release=$(fetch -sS "$HEKATE_API")
+    asset=$("$jq" -ce '
+        [.assets[] | select(.name | test("^hekate_ctcaer_.*\\.zip$"; "i"))]
+        | select(length == 1) | .[0]
+    ' <<< "$release") || die hekate_zip
+    hekate_url=$("$jq" -r '.browser_download_url' <<< "$asset")
+    [[ $hekate_url == https://github.com/CTCaer/hekate/releases/download/* ]] ||
+        die hekate_url
+    hekate_zip=$work/hekate.zip
+    fetch --output "$hekate_zip" "$hekate_url"
+    hekate_hash=$("$jq" -r '.digest // empty' <<< "$asset")
+    if [[ -n $hekate_hash ]]; then
+        [[ $hekate_hash == "sha256:$(checksum 256 < "$hekate_zip")" ]] || die hekate_hash
+    fi
+    "$sevenzip" x -y "-o$work/hekate" "$hekate_zip"
+    rm -- "$hekate_zip"
+    payloads=("$work"/hekate/hekate_ctcaer_*.bin)
+    [[ -f ${payloads[0]-} && ${#payloads[@]} == 1 ]] || die hekate_payload
+    cp -R "$work/hekate/bootloader/." "$stage/bootloader/"
+    cp "${payloads[0]}" "$stage/"
+    cp "${payloads[0]}" "$stage/payload.bin"
+    rm -rf -- "$work/hekate"
+
+    # Normaliza el INI, quita las opciones de dispositivo y guarda la entrada Linux para autoboot.
+    linux_entry=$work/linux.ini
+    entry_count=0
+    for ini in "$stage"/bootloader/ini/*.ini; do
+        sed -e $'1s/^\xef\xbb\xbf//' -e $'s/\r$//' "$ini" > "$work/normalized.ini"
+        if ! awk '/^[[:space:]]*l4t[[:space:]]*=[[:space:]]*1[[:space:]]*$/ { found = 1 } END { exit !found }' "$work/normalized.ini"; then
+            continue
+        fi
+        entry_count=$((entry_count + 1))
+        sed -E '/^[[:space:]]*(emmc|rootdev)[[:space:]]*=/d' "$work/normalized.ini" > "$ini"
+        awk '
+            function emit() {
+                if (linux && heading) {
+                    printf "%s", section
+                    entries++
+                }
+            }
+            /^[[:space:]]*\[[^]]+\]/ { emit(); section = ""; linux = 0; heading = 1 }
+            { section = section $0 "\n" }
+            /^[[:space:]]*l4t[[:space:]]*=[[:space:]]*1[[:space:]]*$/ { linux = 1 }
+            END { emit(); exit (entries != 1) }
+        ' "$ini" > "$linux_entry" || die l4t_entry
+    done
+    (( entry_count == 1 )) || die l4t_config
+    label=$(awk -F= '
+        /^[[:space:]]*id[[:space:]]*=/ {
+            sub(/^[[:space:]]*/, "", $2)
+            sub(/[[:space:]]*$/, "", $2)
+            if (NF == 2) print $2
+        }
+    ' "$linux_entry")
+    [[ $label =~ ^[A-Za-z0-9_-]{1,16}$ ]] || die ext4_label
+    {
+        printf '[config]\nautoboot=%s\nautoboot_list=0\nbootwait=3\n' "$autoboot"
+        if (( autoboot )); then
+            printf '\n'
+            cat "$linux_entry"
+        fi
+    } > "$stage/bootloader/hekate_ipl.ini"
+    rm -- "$install_paths" "$linux_entry" "$work/normalized.ini"
+
+    check_ext4 "$linux"
+    "$e2label" "$linux" "$label"
+    require_space "$work" "$((linux_mib * MIB - merged_size))" space_partitions
+    "$resize2fs" "$linux" "$((linux_mib * 1024))K"
+    /bin/dd if=/dev/null of="$linux" bs=1m seek="$linux_mib" count=0 2>/dev/null
+    check_ext4 "$linux"
+
+    fat=$work/fat.raw
+    require_space "$work" "$((fat_mib * MIB))" space_partitions
+    /bin/dd if=/dev/null of="$fat" bs=1m seek="$fat_mib" count=0 2>/dev/null
+    "$mformat" -i "$fat" -F -T "$fat_sectors" -H "$FAT_START" -v HOS_DATA ::
+    "$mcopy" -s -i "$fat" "$stage"/* ::/
+    rm -rf -- "$stage"
+
+    image=$work/switchroot.img
+    require_space "$work" "$((fat_mib * MIB))" space_image
+    write_mbr "$fat_sectors" "$linux_sectors" > "$image"
+    # La imagen conserva los bloques vacíos como huecos hasta la escritura en la SD.
+    fat_offset_mib=$((FAT_START * SECTOR / MIB))
+    /bin/dd if="$fat" of="$image" bs=1m seek="$fat_offset_mib" conv=notrunc,sparse 2>/dev/null
+    rm -- "$fat"
+    require_space "$work" "$((linux_mib * MIB))" space_image
+    /bin/dd if="$linux" of="$image" bs=1m seek="$((fat_offset_mib + fat_mib))" conv=notrunc,sparse 2>/dev/null
+    rm -- "$linux"
+    /bin/dd if=/dev/null of="$image" bs="$SECTOR" seek="$total_sectors" count=0 2>/dev/null
+    say checkpoint_hashing
+    expected=$(checksum 256 < "$image")
+    save_checkpoint
+}
+
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'say error "$(msg operation_failed)" >&2' ERR
 
-free_kib=$(df -kP "$work" | awk 'NR == 2 {print $4}')
-(( free_kib * 1024 >= 2 * total_size + 2 * GIB )) ||
-    die space_required
-
-archive=$work/$archive_name
-if [[ -n $local_archive ]]; then
-    say using_local "$archive_name"
-    say work_directory "$work"
-    /bin/cp -c -- "$local_archive" "$archive" || die local_copy_failed
+if [[ -n $resume_directory ]]; then
+    fat_mib=$resume_fat
+    linux_mib=$resume_linux
+    image=$resume_directory/switchroot.img
+    expected=$resume_sha
+    if [[ $(stat -f %z "$image") != "$total_size" ]] ||
+       ! /bin/dd if="$image" bs="$SECTOR" count=1 2>/dev/null |
+          cmp -s - <(write_mbr "$((fat_mib * MIB / SECTOR))" "$((linux_mib * MIB / SECTOR))"); then
+        die checkpoint_invalid
+    fi
+    if confirm_yes_no verify_image_prompt 1; then
+        say resume_checking "$resume_directory"
+        [[ $(checksum 256 < "$image") == "$expected" ]] || die checkpoint_invalid
+    fi
 else
-    say downloading "$distro ($archive_name)"
-    fetch --output "$archive" "$release_url/$archive_name"
+    prepare_image
 fi
-[[ $(checksum "$algorithm" < "$archive") == "$expected" ]] || die checksum_bad
-if (( algorithm == 1 )); then
-    say checksum_ok SHA-1
-else
-    say checksum_ok SHA-256
-fi
-"$sevenzip" x -y "-o$work/distro" "$archive"
-rm -- "$archive"
-
-install_paths=$work/install-paths
-find "$work/distro" -type d -path '*/switchroot/install' -print0 > "$install_paths"
-{
-    IFS= read -r -d '' install || die install_dir_missing
-    if IFS= read -r -d '' _; then
-        die install_dir_multiple
-    fi
-} < "$install_paths"
-root=${install%/switchroot/install}
-[[ -d $root/bootloader ]] || die missing_component bootloader
-
-linux=$work/linux.raw
-shopt -s nullglob
-chunks=("$install"/l4t.[0-9][0-9])
-(( ${#chunks[@]} )) || die no_chunks
-i=0
-for chunk in "${chunks[@]}"; do
-    printf -v expected_chunk 'l4t.%02d' "$i"
-    [[ ${chunk##*/} == "$expected_chunk" && -s $chunk ]] || die bad_chunks
-    say merging "$expected_chunk" >&3
-    cat "$chunk"
-    i=$((i + 1))
-done 3>&1 > "$linux"
-magic=$(od -An -tx1 -j 1080 -N 2 "$linux" | tr -d '[:space:]')
-[[ $magic == 53ef ]] || die ext4_magic
-
-stage=$work/fat-files
-mkdir "$stage"
-rm -rf -- "$install"
-mv -- "$root/bootloader" "$root/switchroot" "$stage/"
-rm -rf -- "$work/distro"
-
-say downloading Hekate
-release=$(fetch -sS "$HEKATE_API")
-asset=$("$jq" -ce '
-    [.assets[] | select(.name | test("^hekate_ctcaer_.*\\.zip$"; "i"))]
-    | select(length == 1) | .[0]
-' <<< "$release") || die hekate_zip
-hekate_url=$("$jq" -r '.browser_download_url' <<< "$asset")
-[[ $hekate_url == https://github.com/CTCaer/hekate/releases/download/* ]] ||
-    die hekate_url
-hekate_zip=$work/hekate.zip
-fetch --output "$hekate_zip" "$hekate_url"
-hekate_hash=$("$jq" -r '.digest // empty' <<< "$asset")
-if [[ -n $hekate_hash ]]; then
-    [[ $hekate_hash == "sha256:$(checksum 256 < "$hekate_zip")" ]] || die hekate_hash
-fi
-"$sevenzip" x -y "-o$work/hekate" "$hekate_zip"
-payloads=("$work"/hekate/hekate_ctcaer_*.bin)
-[[ -f ${payloads[0]-} && ${#payloads[@]} == 1 ]] || die hekate_payload
-cp -R "$work/hekate/bootloader/." "$stage/bootloader/"
-cp "${payloads[0]}" "$stage/"
-cp "${payloads[0]}" "$stage/payload.bin"
-
-# Normaliza el INI, quita las opciones de dispositivo y guarda la entrada Linux para autoboot.
-linux_entry=$work/linux.ini
-entry_count=0
-for ini in "$stage"/bootloader/ini/*.ini; do
-    sed -e $'1s/^\xef\xbb\xbf//' -e $'s/\r$//' "$ini" > "$work/normalized.ini"
-    if ! awk '/^[[:space:]]*l4t[[:space:]]*=[[:space:]]*1[[:space:]]*$/ { found = 1 } END { exit !found }' "$work/normalized.ini"; then
-        continue
-    fi
-    entry_count=$((entry_count + 1))
-    sed -E '/^[[:space:]]*(emmc|rootdev)[[:space:]]*=/d' "$work/normalized.ini" > "$ini"
-    awk '
-        function emit() {
-            if (linux && heading) {
-                printf "%s", section
-                entries++
-            }
-        }
-        /^[[:space:]]*\[[^]]+\]/ { emit(); section = ""; linux = 0; heading = 1 }
-        { section = section $0 "\n" }
-        /^[[:space:]]*l4t[[:space:]]*=[[:space:]]*1[[:space:]]*$/ { linux = 1 }
-        END { emit(); exit (entries != 1) }
-    ' "$ini" > "$linux_entry" || die l4t_entry
-done
-(( entry_count == 1 )) || die l4t_config
-label=$(awk -F= '
-    /^[[:space:]]*id[[:space:]]*=/ {
-        sub(/^[[:space:]]*/, "", $2)
-        sub(/[[:space:]]*$/, "", $2)
-        if (NF == 2) print $2
-    }
-' "$linux_entry")
-[[ $label =~ ^[A-Za-z0-9_-]{1,16}$ ]] || die ext4_label
-{
-    printf '[config]\nautoboot=%s\nautoboot_list=0\nbootwait=3\n' "$autoboot"
-    if (( autoboot )); then
-        printf '\n'
-        cat "$linux_entry"
-    fi
-} > "$stage/bootloader/hekate_ipl.ini"
-
-check_ext4 "$linux"
-"$e2label" "$linux" "$label"
-"$resize2fs" "$linux" "$((linux_mib * 1024))K"
-/bin/dd if=/dev/null of="$linux" bs=1m seek="$linux_mib" count=0 2>/dev/null
-check_ext4 "$linux"
-
-fat=$work/fat.raw
-/bin/dd if=/dev/null of="$fat" bs=1m seek="$fat_mib" count=0 2>/dev/null
-"$mformat" -i "$fat" -F -T "$fat_sectors" -H "$FAT_START" -v HOS_DATA ::
-"$mcopy" -s -i "$fat" "$stage"/* ::/
-
-image=$work/switchroot.img
-write_mbr "$fat_sectors" "$linux_sectors" > "$image"
-# La imagen conserva los bloques vacíos como huecos hasta la escritura en la SD.
-fat_offset_mib=$((FAT_START * SECTOR / MIB))
-/bin/dd if="$fat" of="$image" bs=1m seek="$fat_offset_mib" conv=notrunc,sparse 2>/dev/null
-/bin/dd if="$linux" of="$image" bs=1m seek="$((fat_offset_mib + fat_mib))" conv=notrunc,sparse 2>/dev/null
-/bin/dd if=/dev/null of="$image" bs="$SECTOR" seek="$total_sectors" count=0 2>/dev/null
-rm -- "$fat" "$linux"
-expected=$(checksum 256 < "$image")
 
 printf '\n'
 say target "$(card_label "$original")"
 show_layout
 say erase_warning
-expected_confirmation="$(msg erase_word) $disk"
-msg confirm "$expected_confirmation"
-IFS= read -r confirmation || cancel
-[[ $confirmation == "$expected_confirmation" ]] || cancel
+[[ -r $project_dir/write-sd.sh ]] || die write_helper_missing
+confirm_yes_no confirm_write 2 "$disk" || cancel
 
 /usr/bin/sudo -v
 recheck
@@ -633,12 +768,17 @@ recheck
 recheck
 raw=/dev/r$disk
 [[ -c $raw ]] || die raw_missing
-say writing
-/usr/bin/sudo /bin/dd "if=$image" "of=$raw" bs=4m
+say writing "$disk"
+/bin/bash "$project_dir/write-sd.sh" "$image" "$raw" "$total_size"
+say syncing
 /bin/sync
-say verifying
-actual=$(/usr/bin/sudo /bin/dd "if=$raw" bs=1m | checksum 256) ||
-    die read_failed
-[[ $actual == "$expected" ]] || die verify_failed
+result=done_unverified
+if confirm_yes_no verify_card_prompt 1; then
+    say verifying
+    actual=$(/usr/bin/sudo /bin/dd "if=$raw" bs=1m | checksum 256) || die read_failed
+    [[ $actual == "$expected" ]] || die verify_failed
+    result='done'
+fi
 /usr/sbin/diskutil eject "$disk"
-say 'done'
+flash_complete=1
+say "$result"

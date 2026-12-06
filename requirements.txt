@@ -1,3 +1,4 @@
 # Python 3. El instalador Python usa únicamente la biblioteca estándar.
-# Para Python, ejecuta `brew install e2fsprogs sevenzip mtools`.
-# Para shell, ejecuta `brew install e2fsprogs sevenzip mtools jq`.
+# Los instaladores comprueban e instalan las fórmulas que faltan con homebrew-deps.sh.
+# Para instalar las fórmulas de Python manualmente, ejecuta brew install e2fsprogs sevenzip mtools
+# Para Bash, ejecuta brew install e2fsprogs sevenzip mtools jq

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Switchroot SD installer for macOS. No console-side flashing required."""
 import argparse
+from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import json
@@ -23,6 +24,7 @@ FAT_START = 2048
 MIN_FAT_MIB = 256
 MIN_LINUX_MIB = 4096
 MAX_MBR_SECTORS = 0xffffffff
+CHECKPOINT = "checkpoint.json"
 CHUNK = 4*MIB
 DISTROS = [
     ("Ubuntu 22.04 Jammy", "ubuntu-jammy", r"theofficialgman-ubuntu-jammy-[A-Za-z0-9._-]+\.7z"),
@@ -45,6 +47,18 @@ def msg(key, *values):
 def cancel():
     print(msg("cancelled"))
     raise SystemExit(0)
+
+def confirm_yes_no(question, default, *values):
+    print(msg(question, *values))
+    while True:
+        print(f" 1. {msg('yes')} | 2. {msg('no')}")
+        try:
+            answer = input(msg("yes_no_prompt", default) + " ").strip() or default
+        except EOFError:
+            return False
+        if answer in ("1", "2"):
+            return answer == "1"
+        print(msg("invalid_choice"))
 
 def usage(program):
     print(msg("usage", program))
@@ -120,6 +134,17 @@ def show_layout(fat_mib, linux_mib, unused_mib):
 def run(*args, capture=False):
     args = [str(a) for a in args]
     return subprocess.run(args, check=True, stdout=subprocess.PIPE if capture else None).stdout
+
+def brew_dependencies():
+    helper = pathlib.Path(__file__).resolve().with_name("homebrew-deps.sh")
+    if not helper.is_file():
+        raise RuntimeError(msg("brew_helper_missing"))
+    try:
+        paths = run("/bin/bash", helper, "partition", language, capture=True)
+    except subprocess.CalledProcessError:
+        raise SystemExit(1) from None
+    names = ("e2fsck", "resize2fs", "e2label", "7zz", "mformat", "mcopy")
+    return dict(zip(names, os.fsdecode(paths).rstrip("\n").split("\t")))
 
 def plist(*args):
     return plistlib.loads(run("/usr/sbin/diskutil", *args, capture=True))
@@ -212,19 +237,24 @@ def select_card():
         print("\n========================================")
         print(msg("title"))
         print("========================================")
-        action = choose(("install", "devices", "change_language", "exit"), msg)
+        action = choose(("install", "devices", "change_language", "resume", "exit"), msg)
         if action == "exit":
             return None
         if action == "change_language":
             select_language()
             continue
+        checkpoint = choose_resume_directory() if action == "resume" else None
+        if action == "resume" and checkpoint is None:
+            continue
 
         while True:
             cards = candidates()
+            if checkpoint is not None:
+                cards = [card for card in cards if card["TotalSize"] == checkpoint[1]["total_size"]]
             print(f"\n{msg('device_summary', len(cards))}")
             if not cards:
-                print(msg("no_cards"))
-            if action == "install":
+                print(msg("resume_no_card" if checkpoint is not None else "no_cards"))
+            if action != "devices":
                 options = [card_label(card) for card in cards]
             else:
                 for card in cards:
@@ -234,7 +264,7 @@ def select_card():
             options.extend((msg("rescan"), msg("back")))
             selected = choose(range(len(options)), options.__getitem__)
             if selected < rescan_index:
-                return cards[selected]
+                return cards[selected], checkpoint
             if selected > rescan_index:
                 break
 
@@ -265,6 +295,18 @@ def release_checksums(url, pattern):
         raise RuntimeError(msg("no_checked_releases"))
     return matches
 
+def normalize_path(entered):
+    # Try the literal path before decoding quotes or escapes from a Terminal drop.
+    path = pathlib.Path(entered)
+    if (not path.exists() and len(entered) >= 2
+            and entered[0] == entered[-1] and entered[0] in ("'", '"')):
+        path = pathlib.Path(entered[1:-1])
+    if str(path).startswith("~/"):
+        path = path.expanduser()
+    if not path.exists() and "\\" in str(path):
+        path = pathlib.Path(re.sub(r"\\(.)", r"\1", str(path)))
+    return path.absolute()
+
 def choose_local_archive(official):
     while True:
         try:
@@ -274,21 +316,13 @@ def choose_local_archive(official):
         if not entered:
             return None
 
-        # Try the literal path before decoding quotes or escapes from a Terminal drop.
-        path = pathlib.Path(entered)
-        if (not path.is_file() and len(entered) >= 2
-                and entered[0] == entered[-1] and entered[0] in ("'", '"')):
-            path = pathlib.Path(entered[1:-1])
-        if str(path).startswith("~/"):
-            path = path.expanduser()
-        if not path.is_file() and "\\" in str(path):
-            path = pathlib.Path(re.sub(r"\\(.)", r"\1", str(path)))
+        path = normalize_path(entered)
         if not path.is_file() or not os.access(path, os.R_OK):
             print(msg("local_unreadable"))
         elif path.name not in official:
             print(msg("local_not_listed", path.name))
         else:
-            return path.absolute()
+            return path
 
 def choose_archive(official):
     names = sorted(official, reverse=True)
@@ -318,6 +352,27 @@ def verify_archive(path, expected):
         raise RuntimeError(msg("checksum_bad"))
     print(msg("checksum_ok", "SHA-1" if algorithm == "sha1" else "SHA-256"))
 
+def require_space(directory, required, stage):
+    if required <= 0:
+        return
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError as exc:
+        raise RuntimeError(msg("space_probe", directory)) from exc
+    if free < required:
+        raise RuntimeError(msg("space_required", msg(stage), directory,
+                               (required + MIB - 1) // MIB, free // MIB))
+
+def archive_expanded_size(tool, archive):
+    try:
+        listing = run(tool, "l", "-slt", "-ba", archive, capture=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(msg("archive_size_failed")) from exc
+    size = sum(map(int, re.findall(rb"^Size = ([0-9]+)\r?$", listing, re.M)))
+    if size <= 0:
+        raise RuntimeError(msg("archive_size_failed"))
+    return size
+
 def fsck(tool, path):
     p = subprocess.run([tool, "-f", "-p", str(path)])
     if p.returncode not in (0, 1):
@@ -333,11 +388,17 @@ def merge(install, out):
     parts = sorted(install.glob("l4t.[0-9][0-9]"))
     if not parts or [p.name for p in parts] != [f"l4t.{i:02d}" for i in range(len(parts))]:
         raise RuntimeError(msg("bad_chunks"))
-    with out.open("wb") as dest:
-        for part in parts:
+    if any(part.stat().st_size == 0 for part in parts):
+        raise RuntimeError(msg("bad_chunks"))
+    print(msg("merging", parts[0].name), flush=True)
+    parts[0].replace(out)
+    with out.open("ab") as dest:
+        for part in parts[1:]:
+            require_space(out.parent, part.stat().st_size, "space_merge")
             print(msg("merging", part.name), flush=True)
             with part.open("rb") as src:
                 shutil.copyfileobj(src, dest, CHUNK)
+            part.unlink()
     with out.open("rb") as f:
         f.seek(1080)
         if f.read(2) != b"\x53\xef":
@@ -394,9 +455,129 @@ def make_image(out, fat, linux, fat_size, linux_size, total_size):
         f.write(mbr(fat_size//SECTOR, linux_size//SECTOR))
         f.seek(FAT_START * SECTOR)
         for p in (fat, linux):
+            require_space(out.parent, p.stat().st_size, "space_image")
             with p.open("rb") as src:
                 shutil.copyfileobj(src, f, CHUNK)
+            p.unlink()
         f.truncate(total_size)
+
+def read_checkpoint(directory):
+    with (directory / CHECKPOINT).open(encoding="utf-8") as file:
+        details = json.load(file)
+    if not isinstance(details, dict) or type(details.get("version")) is not int or details["version"] != 1:
+        raise ValueError("Invalid checkpoint version")
+    total_size, fat_mib, linux_mib = (
+        details.get(key) for key in ("total_size", "fat_mib", "linux_mib")
+    )
+    expected = details.get("sha256")
+    image = directory / "switchroot.img"
+    if (any(type(value) is not int for value in (total_size, fat_mib, linux_mib))
+            or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+            or total_size < 8 * GIB or total_size % SECTOR or total_size // SECTOR > MAX_MBR_SECTORS
+            or fat_mib < MIN_FAT_MIB or linux_mib < MIN_LINUX_MIB
+            or FAT_START * SECTOR + (fat_mib + linux_mib) * MIB > total_size
+            or not image.is_file() or image.stat().st_size != total_size
+            or not os.access(image, os.R_OK)):
+        raise ValueError("Invalid checkpoint layout")
+    return details
+
+def choose_resume_directory():
+    while True:
+        try:
+            entered = input(msg("resume_path") + " ").strip()
+        except EOFError:
+            cancel()
+        if not entered:
+            return None
+        directory = normalize_path(entered)
+        try:
+            return directory, read_checkpoint(directory)
+        except (OSError, ValueError):
+            print(msg("checkpoint_invalid"))
+
+def save_checkpoint(directory, total_size, fat_mib, linux_mib, expected):
+    details = dict(version=1, total_size=total_size, fat_mib=fat_mib,
+                   linux_mib=linux_mib, sha256=expected)
+    pending = directory / (CHECKPOINT + ".tmp")
+    pending.write_text(json.dumps(details) + "\n", encoding="utf-8")
+    pending.replace(directory / CHECKPOINT)
+
+@contextmanager
+def work_directory(parent):
+    try:
+        directory = pathlib.Path(tempfile.mkdtemp(prefix="switchroot-", dir=parent))
+    except OSError as exc:
+        raise RuntimeError(msg("temp_failed")) from exc
+    try:
+        yield directory
+    except BaseException:
+        if (directory / CHECKPOINT).is_file():
+            print(msg("work_saved", directory))
+        else:
+            shutil.rmtree(directory)
+        raise
+    else:
+        shutil.rmtree(directory)
+
+def resume_image(directory, details, card):
+    fat_mib, linux_mib, expected = (details[key] for key in ("fat_mib", "linux_mib", "sha256"))
+    image = directory / "switchroot.img"
+    expected_mbr = mbr(fat_mib * MIB // SECTOR, linux_mib * MIB // SECTOR)
+    with image.open("rb") as file:
+        valid_header = file.read(SECTOR) == expected_mbr
+    if not valid_header or image.stat().st_size != details["total_size"]:
+        raise RuntimeError(msg("checkpoint_invalid"))
+    if confirm_yes_no("verify_image_prompt", "1"):
+        print(msg("resume_checking", directory), flush=True)
+        if digest(image) != expected:
+            raise RuntimeError(msg("checkpoint_invalid"))
+    flash_image(image, card, fat_mib, linux_mib, expected)
+
+def flash_image(image, card, fat_mib, linux_mib, expected):
+    disk = card["DeviceIdentifier"]
+    original = signature(card)
+    usable_mib = (card["TotalSize"] - FAT_START * SECTOR) // MIB
+    print()
+    print(msg("target", card_label(card)))
+    show_layout(fat_mib, linux_mib, usable_mib - fat_mib - linux_mib)
+    print(msg("erase_warning"))
+    writer = pathlib.Path(__file__).resolve().with_name("write-sd.sh")
+    if not writer.is_file():
+        raise RuntimeError(msg("write_helper_missing"))
+    if not confirm_yes_no("confirm_write", "2", disk):
+        cancel()
+
+    def recheck():
+        current = [item for item in candidates() if item["DeviceIdentifier"] == disk]
+        if len(current) != 1 or signature(current[0]) != original:
+            raise RuntimeError(msg("card_changed"))
+
+    run("/usr/bin/sudo", "-v")
+    recheck()
+    run("/usr/sbin/diskutil", "unmountDisk", disk)
+    recheck()
+    raw = "/dev/r" + disk
+    if not stat.S_ISCHR(os.stat(raw).st_mode):
+        raise RuntimeError(msg("raw_missing"))
+    print(msg("writing", disk), flush=True)
+    run("/bin/bash", writer, image, raw, card["TotalSize"])
+    print(msg("syncing"), flush=True)
+    run("/bin/sync")
+    result = "done_unverified"
+    if confirm_yes_no("verify_card_prompt", "1"):
+        print(msg("verifying"), flush=True)
+        h = hashlib.sha256()
+        # Read through the last sector, including any trailing alignment padding.
+        with subprocess.Popen(["/usr/bin/sudo", "/bin/dd", f"if={raw}", "bs=1m",
+                               f"count={(card['TotalSize'] + MIB - 1) // MIB}"],
+                              stdout=subprocess.PIPE) as process:
+            for block in iter(lambda: process.stdout.read(CHUNK), b""):
+                h.update(block)
+            if process.wait() != 0 or h.hexdigest() != expected:
+                raise RuntimeError(msg("verify_failed"))
+        result = "done"
+    run("/usr/sbin/diskutil", "eject", disk)
+    print(msg(result))
 
 def main():
     global language
@@ -430,42 +611,26 @@ def main():
 
     if args.lang is None:
         select_language()
-    d = select_card()
-    if d is None:
+    selection = select_card()
+    if selection is None:
         return
-    disk = d["DeviceIdentifier"]
-    original = signature(d)
+    d, checkpoint = selection
+    if checkpoint is not None:
+        resume_image(*checkpoint, d)
+        return
     print()
     fat_mib, linux_mib, unused_mib = select_layout(d["TotalSize"], fat_mib, linux_mib)
     show_layout(fat_mib, linux_mib, unused_mib)
     fat_size = fat_mib * MIB
     linux_size = linux_mib * MIB
-    brew = shutil.which("brew")
-    if not brew:
-        raise RuntimeError(msg("install_brew", "e2fsprogs sevenzip mtools"))
-    tools = {}
-    for formula, names in [("e2fsprogs",["e2fsck","resize2fs","e2label"]),
-                           ("sevenzip",["7zz"]),("mtools",["mformat","mcopy"])]:
-        prefix = pathlib.Path(run(brew,"--prefix",formula,capture=True).decode().strip())
-        for name in names:
-            paths = [prefix/"bin"/name, prefix/"sbin"/name]
-            tools[name] = next((str(p) for p in paths if p.is_file()), None)
-            if not tools[name]:
-                raise RuntimeError(msg("install_deps", "e2fsprogs sevenzip mtools"))
+    tools = brew_dependencies()
     print(msg("distribution"))
     title, folder, pattern = choose(DISTROS, lambda x:x[0])
     release_url = BASE + folder + "/"
     official = release_checksums(release_url, pattern)
     name, local_archive = choose_archive(official)
     work_parent = local_archive.parent if local_archive is not None else None
-    try:
-        temporary = tempfile.TemporaryDirectory(prefix="switchroot-", dir=work_parent)
-    except OSError as exc:
-        raise RuntimeError(msg("temp_failed")) from exc
-    with temporary as temp:
-        w = pathlib.Path(temp)
-        if shutil.disk_usage(w).free < 2 * d["TotalSize"] + 2 * GIB:
-            raise RuntimeError(msg("space_required"))
+    with work_directory(work_parent) as w:
         archive = w/name
         if local_archive is None:
             print(msg("downloading", f"{title} ({name})"), flush=True)
@@ -478,6 +643,7 @@ def main():
             except subprocess.CalledProcessError as exc:
                 raise RuntimeError(msg("local_copy_failed")) from exc
         verify_archive(archive, official[name])
+        require_space(w, archive_expanded_size(tools["7zz"], archive), "space_extract")
         rootdir = w/"distro"; rootdir.mkdir()
         run(tools["7zz"],"x","-y",f"-o{rootdir}",archive)
         archive.unlink()
@@ -505,54 +671,23 @@ def main():
         fsck(tools["e2fsck"],linux)
         run(tools["e2label"],linux,label)
         # Explicit size in KiB; resize2fs can grow or shrink a regular image.
+        require_space(w, linux_size - linux.stat().st_size, "space_partitions")
         run(tools["resize2fs"],linux,f"{linux_size//1024}K")
         with linux.open("r+b") as f: f.truncate(linux_size)
         fsck(tools["e2fsck"],linux)
         fat=w/"fat.raw"
+        require_space(w, fat_size, "space_partitions")
         with fat.open("wb") as f: f.truncate(fat_size)
         run(tools["mformat"],"-i",fat,"-F","-T",str(fat_size//SECTOR),"-H",str(FAT_START),"-v","HOS_DATA","::")
         for p in stage.iterdir():
             run(tools["mcopy"],"-s","-i",fat,p,"::/")
+        shutil.rmtree(stage)
         image=w/"switchroot.img"
         make_image(image,fat,linux,fat_size,linux_size,d["TotalSize"])
-        fat.unlink()
-        linux.unlink()
-        expected=digest(image)
-        print()
-        print(msg("target", card_label(d)))
-        show_layout(fat_mib, linux_mib, unused_mib)
-        print(msg("erase_warning"))
-        expected_confirmation = f"{msg('erase_word')} {disk}"
-        try:
-            confirmation = input(msg("confirm", expected_confirmation))
-        except EOFError:
-            cancel()
-        if confirmation != expected_confirmation:
-            cancel()
-        run("/usr/bin/sudo","-v")
-        def recheck():
-            current = [x for x in candidates() if x["DeviceIdentifier"]==disk]
-            if len(current)!=1 or signature(current[0])!=original:
-                raise RuntimeError(msg("card_changed"))
-        recheck()
-        run("/usr/sbin/diskutil","unmountDisk",disk)
-        recheck()
-        raw="/dev/r"+disk
-        if not stat.S_ISCHR(os.stat(raw).st_mode):
-            raise RuntimeError(msg("raw_missing"))
-        print(msg("writing"), flush=True)
-        run("/usr/bin/sudo","/bin/dd",f"if={image}",f"of={raw}","bs=4m")
-        run("/bin/sync")
-        print(msg("verifying"), flush=True)
-        h=hashlib.sha256()
-        # Read through the last sector, including any trailing alignment padding.
-        with subprocess.Popen(["/usr/bin/sudo","/bin/dd",f"if={raw}","bs=1m",
-                               f"count={(image.stat().st_size+MIB-1)//MIB}"],stdout=subprocess.PIPE) as p:
-            for block in iter(lambda:p.stdout.read(CHUNK),b""): h.update(block)
-            if p.wait()!=0 or h.hexdigest()!=expected:
-                raise RuntimeError(msg("verify_failed"))
-        run("/usr/sbin/diskutil","eject",disk)
-        print(msg("done"))
+        print(msg("checkpoint_hashing"), flush=True)
+        expected = digest(image)
+        save_checkpoint(w, d["TotalSize"], fat_mib, linux_mib, expected)
+        flash_image(image, d, fat_mib, linux_mib, expected)
 
 if __name__ == "__main__":
     try:
