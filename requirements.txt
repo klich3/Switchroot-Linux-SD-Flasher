@@ -1,0 +1,3 @@
+# Python 3. El instalador Python usa únicamente la biblioteca estándar.
+# Para Python, ejecuta `brew install e2fsprogs sevenzip mtools`.
+# Para shell, ejecuta `brew install e2fsprogs sevenzip mtools jq`.

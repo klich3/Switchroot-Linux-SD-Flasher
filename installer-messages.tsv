@@ -1,0 +1,82 @@
+title	Instalador de Switchroot Linux	Switchroot Linux installer	Установщик Switchroot Linux
+install	Preparar una microSD	Prepare a microSD card	Подготовить карту microSD
+devices	Detectar dispositivos	Scan for devices	Найти устройства
+change_language	Cambiar idioma	Change language	Сменить язык
+exit	Salir	Exit	Выход
+back	Volver al menú principal	Back to the main menu	Вернуться в главное меню
+rescan	Volver a detectar dispositivos	Scan again	Повторить поиск устройств
+device_summary	Dispositivos compatibles: %s	Compatible devices: %s	Совместимые устройства: %s
+distribution	Selecciona una distribución	Choose a distribution	Выберите дистрибутив
+release	Selecciona una versión	Choose a release	Выберите версию
+local_archive	Ya tengo el archivo .7z	I already have the .7z file	У меня уже есть файл .7z
+local_path	Pega la ruta del archivo .7z (Enter para volver): 	Paste the path to the .7z file (Enter to go back): 	Вставьте путь к файлу .7z (Enter — назад): 
+local_unreadable	No se puede leer el archivo en esa ruta.	The file at that path cannot be read.	Не удалось прочитать файл по указанному пути.
+local_not_listed	%s no figura en las sumas oficiales de esta distribución. Usa el nombre original del archivo.	%s is not in this distribution's official checksum list. Use the original filename.	Файла %s нет в официальном списке контрольных сумм этого дистрибутива. Используйте исходное имя файла.
+using_local	Usando el archivo local %s	Using local file %s	Используется локальный файл %s
+work_directory	Carpeta temporal de extracción y preparación: %s	Temporary folder for extraction and preparation: %s	Временная папка для распаковки и подготовки: %s
+local_copy_failed	No se pudo copiar el archivo al directorio temporal.	Could not copy the file to the temporary directory.	Не удалось скопировать файл во временный каталог.
+choose	Selecciona un número (Enter cancela): 	Choose a number (Enter cancels): 	Введите номер (Enter отменяет выбор): 
+invalid_choice	Selecciona un número del menú.	Choose a number from the menu.	Выберите номер из меню.
+cancelled	Cancelado sin modificar la SD.	Cancelled without modifying the SD card.	Отменено. Карта SD не изменена.
+error	ERROR: %s	ERROR: %s	ОШИБКА: %s
+usage	Uso: %s [--lang es|en|ru] [--list] [--autoboot] [--fat-mib MiB] [--linux-mib MiB]	Usage: %s [--lang es|en|ru] [--list] [--autoboot] [--fat-mib MiB] [--linux-mib MiB]	Использование: %s [--lang es|en|ru] [--list] [--autoboot] [--fat-mib MiB] [--linux-mib MiB]
+help_lang	Selecciona español, inglés o ruso.	Select Spanish, English, or Russian.	Выбрать испанский, английский или русский язык.
+help_list	Muestra las tarjetas compatibles y sale.	List compatible cards and exit.	Показать совместимые карты и выйти.
+help_autoboot	Configura Hekate para iniciar Linux automáticamente.	Configure Hekate to boot Linux automatically.	Настроить автоматический запуск Linux в Hekate.
+help_fat	Tamaño de FAT32 (mínimo 256 MiB).	FAT32 size (minimum 256 MiB).	Размер FAT32 (не менее 256 МиБ).
+help_linux	Tamaño de Linux en EXT4 (mínimo 4096 MiB).	Linux EXT4 size (minimum 4096 MiB).	Размер раздела Linux в EXT4 (не менее 4096 МиБ).
+help_help	Muestra esta ayuda.	Show this help.	Показать эту справку.
+unknown_option	Opción desconocida: %s. Consulta --help.	Unknown option: %s. See --help.	Неизвестный параметр: %s. См. --help.
+invalid_argument	Argumento no válido: %s. Consulta --help.	Invalid argument: %s. See --help.	Недопустимый аргумент: %s. См. --help.
+invalid_lang	Indica un idioma con --lang es, --lang en o --lang ru.	Specify a language with --lang es, --lang en, or --lang ru.	Укажите язык: --lang es, --lang en или --lang ru.
+size_argument	Indica un tamaño entero en MiB después de %s.	Enter a whole number in MiB after %s.	После %s укажите целое число в МиБ.
+size_min	%s requiere al menos %s MiB.	%s requires at least %s MiB.	Для %s требуется не менее %s МиБ.
+size_prompt	%s en MiB (de %s a %s, Enter para usar %s): 	%s in MiB (from %s to %s, Enter to use %s): 	%s в МиБ (от %s до %s, Enter — использовать %s): 
+size_range	Introduce un número entero entre %s y %s MiB.	Enter a whole number from %s to %s MiB.	Введите целое число от %s до %s МиБ.
+mac_only	Este instalador solo funciona en macOS.	This installer runs on macOS only.	Установщик работает только в macOS.
+install_jq	Instala jq con: brew install jq	Install jq with: brew install jq	Установите jq командой brew install jq.
+scan_failed	No se pudieron consultar los discos físicos.	Could not scan physical disks.	Не удалось получить список физических дисков.
+no_cards	No se detectó una SD compatible. Conecta un lector SD o USB con la tarjeta insertada.	No compatible SD card found. Connect a native or USB reader with the card inserted.	Совместимая карта SD не найдена. Вставьте карту во встроенный или USB-кардридер.
+layout_16	Reparto para microSD de 16 GB. FAT32 recibe 2048 MiB y Linux el resto.	16 GB microSD layout. FAT32 gets 2048 MiB and Linux gets the rest.	Схема для microSD на 16 ГБ. Для FAT32 выделено 2048 МиБ, остальное — для Linux.
+layout_available	Espacio disponible para las dos particiones: %s MiB.	Space available for both partitions: %s MiB.	Доступно для двух разделов: %s МиБ.
+unallocated	Espacio sin asignar: %s MiB.	Unallocated space: %s MiB.	Нераспределённое место: %s МиБ.
+partition_layout	Las particiones deben caber en los %s MiB disponibles y respetar los mínimos de FAT32 (256 MiB) y EXT4 (4096 MiB).	The partitions must fit within %s MiB and meet the minimums for FAT32 (256 MiB) and EXT4 (4096 MiB).	Разделы должны помещаться в %s МиБ и быть не меньше 256 МиБ для FAT32 и 4096 МиБ для EXT4.
+mbr_size	La capacidad está fuera del rango MBR.	The capacity is outside the MBR size limit.	Ёмкость превышает ограничение MBR.
+install_brew	Instala Homebrew y ejecuta: brew install %s	Install Homebrew and run: brew install %s	Установите Homebrew и выполните brew install %s.
+install_deps	Instala las dependencias con: brew install %s	Install the dependencies with: brew install %s	Установите зависимости командой brew install %s.
+manifest_failed	No se pudo descargar la lista oficial de sumas.	Could not download the official checksum list.	Не удалось загрузить официальный список контрольных сумм.
+no_checked_releases	No se encontró ninguna imagen con suma oficial.	No images with official checksums were found.	Не найдено ни одного образа с официальной контрольной суммой.
+temp_failed	No se pudo crear el directorio temporal.	Could not create the temporary directory.	Не удалось создать временный каталог.
+operation_failed	Falló una operación del instalador.	An installer operation failed.	Не удалось выполнить операцию установщика.
+space_required	Espacio temporal insuficiente. Se necesitan al menos dos veces la capacidad de la SD más 2 GiB.	Insufficient temporary space. You need at least twice the SD card capacity plus 2 GiB.	Мало места для временных файлов. Нужно не менее удвоенной ёмкости карты SD плюс 2 ГиБ.
+downloading	Descargando %s	Downloading %s	Загрузка %s
+checksum_bad	La suma oficial de la distribución no coincide.	The distribution checksum does not match the official checksum.	Контрольная сумма дистрибутива не совпадает с официальной.
+checksum_ok	Suma oficial %s verificada.	Official %s checksum verified.	Официальная контрольная сумма %s подтверждена.
+install_dir_missing	No se encontró el directorio switchroot/install.	The switchroot/install directory was not found.	Каталог switchroot/install не найден.
+install_dir_multiple	Se encontró más de un directorio switchroot/install.	Found more than one switchroot/install directory.	Найдено несколько каталогов switchroot/install.
+install_dir_layout	No se reconoce la estructura switchroot/install.	The switchroot/install layout was not recognized.	Структура каталога switchroot/install не распознана.
+missing_component	La distribución no contiene %s.	The distribution does not contain %s.	В дистрибутиве отсутствует %s.
+no_chunks	No se encontraron fragmentos l4t.	No l4t image parts were found.	Части образа l4t не найдены.
+bad_chunks	La imagen l4t está incompleta o tiene un formato incompatible.	The l4t image is incomplete or has an unsupported format.	Образ l4t неполный или имеет неподдерживаемый формат.
+merging	Uniendo %s	Joining %s	Объединение %s
+ext4_magic	La imagen reconstruida no tiene firma EXT4.	The rebuilt image has no EXT4 signature.	В собранном образе отсутствует сигнатура EXT4.
+hekate_zip	No se encontró un ZIP oficial único de Hekate.	Could not identify a single official Hekate ZIP.	Не удалось найти единственный официальный ZIP-архив Hekate.
+hekate_url	La URL del ZIP de Hekate no pertenece al repositorio oficial.	The Hekate ZIP URL is outside the official repository.	URL ZIP-архива Hekate не относится к официальному репозиторию.
+hekate_hash	La suma de Hekate no coincide.	The Hekate checksum does not match.	Контрольная сумма Hekate не совпадает.
+hekate_payload	No se encontró un payload Hekate único.	Could not identify a single Hekate payload.	Не удалось найти единственный файл загрузчика Hekate.
+l4t_entry	Se esperaba una sola entrada Linux L4T en el INI.	Expected exactly one L4T Linux entry in the INI file.	В INI-файле должна быть ровно одна запись L4T Linux.
+l4t_config	Se esperaba un solo archivo de configuración Linux L4T.	Expected exactly one L4T Linux configuration file.	Ожидался ровно один файл конфигурации L4T Linux.
+ext4_label	No se reconoce una etiqueta EXT4 única.	Could not identify a single EXT4 label.	Не удалось определить единственную метку EXT4.
+fsck_failed	e2fsck falló (código %s).	e2fsck failed (exit code %s).	Ошибка e2fsck (код %s).
+recheck_failed	No se pudo volver a consultar el estado de la SD.	Could not check the SD card again.	Не удалось повторно проверить карту SD.
+card_changed	La tarjeta cambió o dejó de cumplir los requisitos.	The card changed or no longer meets the requirements.	Карта изменилась или перестала соответствовать требованиям.
+target	Destino: %s	Target: %s	Устройство: %s
+erase_warning	ATENCIÓN: se borrará todo el contenido de la tarjeta seleccionada.	WARNING: All data on the selected card will be erased.	ВНИМАНИЕ: все данные на выбранной карте будут удалены.
+erase_word	BORRAR	ERASE	СТЕРЕТЬ
+confirm	Escribe %s para continuar: 	Type %s to continue: 	Для продолжения введите %s: 
+raw_missing	El dispositivo de lectura y escritura de la SD ya no existe.	The SD card device is no longer available.	Устройство карты SD больше недоступно.
+writing	Escribiendo la SD. No retires la tarjeta. Ctrl+T muestra el progreso.	Writing the SD card. Keep it inserted. Ctrl+T shows progress.	Запись карты SD. Не извлекайте карту. Ctrl+T показывает ход записи.
+verifying	Verificando el SHA-256 de toda la tarjeta.	Verifying the SHA-256 checksum of the entire card.	Проверка контрольной суммы SHA-256 всей карты.
+read_failed	Falló la lectura de la SD durante la verificación.	Reading the SD card failed during verification.	Не удалось прочитать карту SD при проверке.
+verify_failed	El SHA-256 leído de la tarjeta no coincide con la imagen.	The card's SHA-256 checksum does not match the image.	Контрольная сумма SHA-256 карты не совпадает с суммой образа.
+done	SD preparada y verificada. Inserta la tarjeta en la Switch e inicia Hekate.	The SD card is ready and verified. Insert it into the Switch and launch Hekate.	Карта SD готова и проверена. Вставьте её в Switch и запустите Hekate.
