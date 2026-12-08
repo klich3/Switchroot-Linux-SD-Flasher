@@ -36,6 +36,59 @@ brew install e2fsprogs sevenzip mtools jq
 
 La versión shell usa el Bash incluido en macOS y aprovecha el `jq` del sistema si está disponible. El instalador [en Python](flash-sd-on-macos.py) requiere Python 3 y las tres primeras fórmulas. Ambos usan [homebrew-deps.sh](homebrew-deps.sh) para comprobar las herramientas. [requirements.txt](requirements.txt) documenta las dependencias.
 
+## Construir imagen personalizada con CUDA
+
+Puedes crear una imagen personalizada de Switch Linux con CUDA 10.0, clang-18, controladores de Nintendo Switch y herramientas de desarrollo directamente desde macOS.
+
+### Requisitos
+
+```sh
+brew install sevenzip mtools jq
+```
+
+Además, necesitas Docker Desktop instalado y funcionando: https://www.docker.com/products/docker-desktop
+
+### Construir la imagen
+
+```sh
+./build-ubuntu-lite.sh
+```
+
+El script:
+1. Crea una imagen Ubuntu desde cero (no usa imágenes pre-construidas)
+2. Descarga Ubuntu Base arm64 (rootfs mínimo)
+3. Usa Docker para configurar el sistema y trabajar con EXT4
+4. Descarga e instala paquetes L4T de switchroot
+5. Instala CUDA 10.0, clang-18, drivers de Switch y herramientas de desarrollo
+6. Crea una imagen `.img` lista para flashear en `dist/`
+
+Opciones disponibles:
+- `--size-gib N` — Tamaño de la partición EXT4 (por defecto: 6 GiB)
+- `--output FILE` — Nombre del archivo de imagen
+- `--no-cuda` — No instalar CUDA (ahorra ~500 MB)
+- `--no-gui` — No instalar entorno gráfico (ahorra ~800 MB)
+
+### Flashear la imagen personalizada
+
+Después de construir la imagen, usa el instalador con la opción de archivo local:
+
+```sh
+./flash-sd-on-macos.sh
+```
+
+En el menú de distribución, selecciona **Ya tengo el archivo .img** y elige el archivo `dist/ubuntu-switch-lite.img` que acabas de crear.
+
+### Características de la imagen personalizada
+
+- **Construida desde cero** — No usa imágenes pre-construidas de switchroot
+- **CUDA 10.0** con clang-18 NVPTX para compilación nativa (sm_53)
+- **Controladores completos** de Nintendo Switch (Joy-Con, dock, audio)
+- **Herramientas de desarrollo** (git, cmake, python3, build-essential)
+- **Entorno gráfico mínimo** (X11 + i3 window manager)
+- **Optimizada para tamaño** — ~3-4 GB comprimido
+
+Para más detalles sobre personalización avanzada, consulta [scripts/README.md](scripts/README.md).
+
 ## Instalación
 
 1. Inserta la microSD y, si ya tienes `jq`, comprueba que macOS la detecta como compatible. Si falta `jq`, puedes ir directamente al menú interactivo para instalarlo.
