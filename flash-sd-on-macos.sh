@@ -76,6 +76,7 @@ usage() {
         '--autoboot' "$(msg help_autoboot)" '--fat-mib MiB' "$(msg help_fat)" \
         '--linux-mib MiB' "$(msg help_linux)" '-h, --help' "$(msg help_help)"
     printf '\n'
+    say compact_recommendation
     say erase_warning
 }
 
@@ -219,25 +220,56 @@ read_partition_size() {
 }
 
 show_layout() {
-    local unused_mib=$((usable_mib - fat_mib - linux_mib))
-    printf 'FAT32: %s MiB | EXT4: %s MiB\n' "$fat_mib" "$linux_mib"
-    if (( unused_mib > 0 )); then
-        say unallocated "$unused_mib"
-    fi
+    local fat=${1:-$fat_mib} linux=${2:-$linux_mib} unused
+    local linux_min=${layout_linux_min:-$MIN_LINUX_MIB} fat_mb linux_mb
+    unused=$((usable_mib - fat - linux))
+    fat_mb=$(awk -v size="$MIN_FAT_MIB" 'BEGIN { printf "%.2f", size * 1.048576 }')
+    linux_mb=$(awk -v size="$linux_min" 'BEGIN { printf "%.2f", size * 1.048576 }')
+    say layout_minimums "$MIN_FAT_MIB" "$fat_mb" "$linux_min" "$linux_mb"
+    say layout_units
+    awk -v fat="$fat" -v linux="$linux" -v unused="$unused" \
+        -v free_label="$(msg unallocated "$unused")" '
+        BEGIN {
+            total = fat + linux + unused
+            # Keep small partitions visible; numeric percentages retain their precision.
+            fat_end = int(fat * 40 / total + 0.5)
+            if (fat_end < 1) fat_end = 1
+            if (fat_end > 39 - (unused > 0)) fat_end = 39 - (unused > 0)
+            linux_end = int((fat + linux) * 40 / total + 0.5)
+            if (linux_end > 40 - (unused > 0)) linux_end = 40 - (unused > 0)
+            if (linux_end < fat_end + 1) linux_end = fat_end + 1
+            printf "["
+            for (i = 0; i < 40; i++) printf "%s", (i < fat_end ? "F" : (i < linux_end ? "E" : "."))
+            printf "]\n"
+            printf "  F FAT32: %.2f MB (%d MiB) | %.2f%%\n", fat * 1.048576, fat, fat * 100 / total
+            printf "  E EXT4: %.2f MB (%d MiB) | %.2f%%\n", linux * 1.048576, linux, linux * 100 / total
+            if (unused > 0) printf "  . %s | %.2f MB | %.2f%%\n", free_label, unused * 1.048576, unused * 100 / total
+        }
+    '
 }
 
 select_layout() {
-    local partition_size
+    local partition_size suggested_fat linux_min=${layout_linux_min:-$MIN_LINUX_MIB}
+    (( usable_mib >= MIN_FAT_MIB + linux_min )) || die image_linux_min "$linux_min"
+    say compact_recommendation
     if [[ -z $fat_mib && -z $linux_mib ]]; then
         if (( total_size >= 14000000000 && total_size < 17000000000 )); then
             fat_mib=2048
+            (( fat_mib <= usable_mib - linux_min )) || fat_mib=$((usable_mib - linux_min))
             linux_mib=$((usable_mib - fat_mib))
-            say layout_16
+            say layout_16 "$fat_mib"
         else
             say layout_available "$usable_mib"
-            read_partition_size FAT32 "$MIN_FAT_MIB" "$((usable_mib - MIN_LINUX_MIB))" 1024
+            say layout_preview
+            suggested_fat=1024
+            (( suggested_fat <= usable_mib - linux_min )) || suggested_fat=$((usable_mib - linux_min))
+            show_layout "$suggested_fat" "$((usable_mib - suggested_fat))"
+            say layout_remainder "$linux_min"
+            read_partition_size FAT32 "$MIN_FAT_MIB" "$((usable_mib - linux_min))" "$suggested_fat"
             fat_mib=$partition_size
-            read_partition_size EXT4 "$MIN_LINUX_MIB" "$((usable_mib - fat_mib))" "$((usable_mib - fat_mib))"
+            say layout_preview
+            show_layout "$fat_mib" "$((usable_mib - fat_mib))"
+            read_partition_size EXT4 "$linux_min" "$((usable_mib - fat_mib))" "$((usable_mib - fat_mib))"
             linux_mib=$partition_size
         fi
     elif [[ -z $fat_mib ]]; then
@@ -245,7 +277,8 @@ select_layout() {
     elif [[ -z $linux_mib ]]; then
         linux_mib=$((usable_mib - fat_mib))
     fi
-    (( fat_mib >= MIN_FAT_MIB && linux_mib >= MIN_LINUX_MIB && fat_mib + linux_mib <= usable_mib )) ||
+    (( linux_mib >= linux_min )) || die image_linux_min "$linux_min"
+    (( fat_mib >= MIN_FAT_MIB && fat_mib + linux_mib <= usable_mib )) ||
         die partition_layout "$usable_mib"
     show_layout
 }
@@ -335,17 +368,24 @@ choose_resume_directory() {
         fi
         details=$("$jq" -ers '
             def nonnegative_integer: type == "number" and . >= 0 and . == floor;
-            select(length == 1) | .[0] | select(type == "object" and .version == 1)
+            select(length == 1) | .[0] | select(type == "object" and (.version == 1 or .version == 2))
             | select(all(.total_size, .fat_mib, .linux_mib; nonnegative_integer))
             | select(.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
             | select(.total_size >= 8589934592 and .total_size % 512 == 0
                      and .total_size / 512 <= 4294967295
                      and .fat_mib >= 256 and .linux_mib >= 4096
                      and 1 + .fat_mib + .linux_mib <= (.total_size / 1048576 | floor))
-            | [.total_size, .fat_mib, .linux_mib, .sha256] | @tsv
+            | .image_size = (if .version == 1 then .total_size else .image_size end)
+            | select(.image_size | nonnegative_integer)
+            | select(.image_size <= .total_size)
+            | select(.version == 1 or
+                     (.image_size % 1048576 == 0
+                      and .image_size >= (1 + .fat_mib + 4096) * 1048576
+                      and .image_size <= (1 + .fat_mib + .linux_mib) * 1048576))
+            | [.total_size, .fat_mib, .linux_mib, .sha256, .image_size] | @tsv
         ' "$directory/$CHECKPOINT" 2>/dev/null) || { say checkpoint_invalid; continue; }
-        IFS=$'\t' read -r resume_total resume_fat resume_linux resume_sha <<< "$details"
-        if [[ $(stat -f %z "$directory/switchroot.img" 2>/dev/null) != "$resume_total" ]]; then
+        IFS=$'\t' read -r resume_total resume_fat resume_linux resume_sha resume_image_size <<< "$details"
+        if [[ $(stat -f %z "$directory/switchroot.img" 2>/dev/null) != "$resume_image_size" ]]; then
             say checkpoint_invalid
             resume_total=
             continue
@@ -358,8 +398,8 @@ choose_resume_directory() {
 save_checkpoint() {
     # shellcheck disable=SC2016
     "$jq" -n --argjson total_size "$total_size" --argjson fat_mib "$fat_mib" \
-        --argjson linux_mib "$linux_mib" --arg sha256 "$expected" \
-        '{version: 1, total_size: $total_size, fat_mib: $fat_mib, linux_mib: $linux_mib, sha256: $sha256}' \
+        --argjson linux_mib "$linux_mib" --argjson image_size "$image_size" --arg sha256 "$expected" \
+        '{version: 2, total_size: $total_size, image_size: $image_size, fat_mib: $fat_mib, linux_mib: $linux_mib, sha256: $sha256}' \
         > "$work/$CHECKPOINT.tmp"
     mv -- "$work/$CHECKPOINT.tmp" "$work/$CHECKPOINT"
 }
@@ -525,9 +565,6 @@ usable_mib=$((total_size / MIB - FAT_START * SECTOR / MIB))
 
 prepare_image() {
     printf '\n'
-    select_layout
-    local fat_sectors=$((fat_mib * MIB / SECTOR))
-    local linux_sectors=$((linux_mib * MIB / SECTOR))
     local dependencies
     dependencies=$(brew_dependencies partition) || exit 1
     IFS=$'\t' read -r e2fsck resize2fs e2label sevenzip mformat mcopy <<< "$dependencies"
@@ -632,6 +669,13 @@ prepare_image() {
     magic=$(od -An -tx1 -j 1080 -N 2 "$linux" | tr -d '[:space:]')
     [[ $magic == 53ef ]] || die ext4_magic
 
+    layout_linux_min=$(((merged_size + MIB - 1) / MIB))
+    (( layout_linux_min >= MIN_LINUX_MIB )) || layout_linux_min=$MIN_LINUX_MIB
+    say selected_image_size "$layout_linux_min" "$(awk -v size="$layout_linux_min" 'BEGIN { printf "%.2f", size * 1.048576 }')"
+    select_layout
+    local fat_sectors=$((fat_mib * MIB / SECTOR))
+    local linux_sectors=$((linux_mib * MIB / SECTOR))
+
     stage=$work/fat-files
     mkdir "$stage"
     rm -rf -- "$install"
@@ -705,9 +749,15 @@ prepare_image() {
 
     check_ext4 "$linux"
     "$e2label" "$linux" "$label"
-    require_space "$work" "$((linux_mib * MIB - merged_size))" space_partitions
-    "$resize2fs" "$linux" "$((linux_mib * 1024))K"
-    /bin/dd if=/dev/null of="$linux" bs=1m seek="$linux_mib" count=0 2>/dev/null
+    # Keep the initial filesystem small; Switchroot grows it to the MBR size on boot.
+    local initial_mib=$(((merged_size + MIB - 1) / MIB))
+    (( initial_mib >= MIN_LINUX_MIB )) || initial_mib=$MIN_LINUX_MIB
+    (( initial_mib <= linux_mib )) || initial_mib=$linux_mib
+    require_space "$work" "$((initial_mib * MIB - merged_size))" space_partitions
+    if (( initial_mib * MIB != merged_size )); then
+        "$resize2fs" "$linux" "$((initial_mib * 1024))K"
+    fi
+    /bin/dd if=/dev/null of="$linux" bs=1m seek="$initial_mib" count=0 2>/dev/null
     check_ext4 "$linux"
 
     fat=$work/fat.raw
@@ -724,10 +774,11 @@ prepare_image() {
     fat_offset_mib=$((FAT_START * SECTOR / MIB))
     /bin/dd if="$fat" of="$image" bs=1m seek="$fat_offset_mib" conv=notrunc,sparse 2>/dev/null
     rm -- "$fat"
-    require_space "$work" "$((linux_mib * MIB))" space_image
+    require_space "$work" "$((initial_mib * MIB))" space_image
     /bin/dd if="$linux" of="$image" bs=1m seek="$((fat_offset_mib + fat_mib))" conv=notrunc,sparse 2>/dev/null
     rm -- "$linux"
-    /bin/dd if=/dev/null of="$image" bs="$SECTOR" seek="$total_sectors" count=0 2>/dev/null
+    image_size=$(((fat_offset_mib + fat_mib + initial_mib) * MIB))
+    /bin/dd if=/dev/null of="$image" bs=1m seek="$((image_size / MIB))" count=0 2>/dev/null
     say checkpoint_hashing
     expected=$(checksum 256 < "$image")
     save_checkpoint
@@ -742,7 +793,7 @@ if [[ -n $resume_directory ]]; then
     linux_mib=$resume_linux
     image=$resume_directory/switchroot.img
     expected=$resume_sha
-    if [[ $(stat -f %z "$image") != "$total_size" ]] ||
+    if [[ $(stat -f %z "$image") != "$resume_image_size" ]] ||
        ! /bin/dd if="$image" bs="$SECTOR" count=1 2>/dev/null |
           cmp -s - <(write_mbr "$((fat_mib * MIB / SECTOR))" "$((linux_mib * MIB / SECTOR))"); then
         die checkpoint_invalid
@@ -757,7 +808,14 @@ fi
 
 printf '\n'
 say target "$(card_label "$original")"
+image_size=$(stat -f %z "$image")
+if (( image_size < total_size )); then
+    layout_linux_min=$((image_size / MIB - FAT_START * SECTOR / MIB - fat_mib))
+fi
 show_layout
+if (( image_size < total_size )); then
+    say compact_image "$((image_size / MIB))" "$linux_mib"
+fi
 say erase_warning
 [[ -r $project_dir/write-sd.sh ]] || die write_helper_missing
 confirm_yes_no confirm_write 2 "$disk" || cancel
@@ -775,7 +833,11 @@ say syncing
 result=done_unverified
 if confirm_yes_no verify_card_prompt 1; then
     say verifying
-    actual=$(/usr/bin/sudo /bin/dd "if=$raw" bs=1m | checksum 256) || die read_failed
+    if (( image_size == total_size )); then
+        actual=$(/usr/bin/sudo /bin/dd "if=$raw" bs=1m | checksum 256) || die read_failed
+    else
+        actual=$(/usr/bin/sudo /bin/dd "if=$raw" bs=1m "count=$((image_size / MIB))" | checksum 256) || die read_failed
+    fi
     [[ $actual == "$expected" ]] || die verify_failed
     result='done'
 fi

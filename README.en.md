@@ -52,12 +52,20 @@ The shell installer uses the Bash included with macOS and uses the system `jq` w
 
    Run `python3 flash-sd-on-macos.py` for the same menu in the Python version. Both installers use [installer-messages.tsv](installer-messages.tsv), which must be in the same directory.
 
-3. In **Prepare a microSD card**, check the card's disk identifier, name, capacity, and connection type. Choose **Scan again** if you just connected the reader or inserted the card. When you select a 16 GB card, the installer applies the automatic layout. For other capacities, it asks for the FAT32 and EXT4 sizes in MiB and shows the card's limits. Press **Enter** at each prompt to accept the suggested value. Then choose a distribution and release.
+3. In **Prepare a microSD card**, check the card's disk identifier, name, capacity, and connection type. Choose **Scan again** if you just connected the reader or inserted the card. First choose a distribution and release, or your local `.7z` file. The installer verifies and extracts Linux before asking about partitions so it knows the actual image size. It then shows the EXT4 minimum for that image and proposes FAT32 plus the rest for Linux, with a bar in MB, MiB, and percentages. For 16 GB cards it applies an automatic layout that respects this minimum. For other capacities, press **Enter** to accept the suggested sizes.
 
    If you already downloaded the distribution, choose **I already have the .7z file** in the release menu and paste its path. The path can contain spaces or point to another volume. Keep the original filename so it matches the official checksum list. The installer verifies and extracts the archive in a temporary folder next to the `.7z` on the same volume and preserves the original. It still needs internet access to fetch the official checksums and download Hekate.
 
-4. Check the target and partition sizes. Choose **1. Yes** to erase the selected card and write the image, or **2. No** to keep the prepared work. **Enter** chooses **No**. The installer rechecks the target, writes the partition table and data with a progress bar, then asks whether to read back the card and verify its SHA-256 before ejecting it.
+4. Check the target and partition sizes. Choose **1. Yes** to erase the selected card and write the image, or **2. No** to keep the prepared work. **Enter** chooses **No**. The installer rechecks the target, writes the partition table and data with a progress bar, then asks whether to read back the written image data and verify its SHA-256 before ejecting it.
 5. Insert the card into the Switch and launch Hekate using your usual method. The card includes `payload.bin`. In Hekate, open **More Configs** and select the Linux entry. If you used `--autoboot`, Hekate starts Linux automatically.
+
+## Compact initial image
+
+**Recommended: reserve FAT32 for boot files and give the rest of the SD to Linux.** Your Mac does not need an image the size of the whole card. The installer keeps the distribution's initial EXT4 size and requires a partition large enough to hold it and creates an image containing the MBR, FAT32, and that initial filesystem. The initial size depends on the distribution; there is no fixed size that fits every release.
+
+The MBR already reserves the chosen final Linux partition size. On first boot, [Switchroot expands the EXT4 filesystem](https://gitlab.com/switchroot/kernel/l4t-initramfs/-/blob/master/init) to fill that partition. Any space you chose to leave unallocated remains outside it. For example, 2048 MiB FAT32 and a 7420 MiB initial filesystem produce a 9469 MiB image, even for a 128 GB SD.
+
+Writing, progress, and SHA-256 verification cover only the initial image bytes. No full-card padding file is created or verified. Your Mac still needs space to extract the distribution and assemble the image; the installer checks each stage. Existing full-card images can still be resumed.
 
 ## Resume previous work
 
@@ -75,7 +83,7 @@ During a new preparation, the installer removes temporary copies and intermediat
 | `--list` | Detects compatible cards without writing to them. Requires `jq`. |
 | `--autoboot` | Configures Hekate to start Linux automatically. |
 | `--fat-mib N` | Sets the FAT32 size in MiB (minimum 256). If you omit `--linux-mib`, EXT4 takes the remaining space. |
-| `--linux-mib N` | Sets the EXT4 size in MiB (minimum 4096). If you omit `--fat-mib`, FAT32 takes the remaining space. |
+| `--linux-mib N` | Sets the final EXT4 size in MiB (minimum depends on the selected image, at least 4096). If you omit `--fat-mib`, FAT32 takes the remaining space. |
 | `--help` | Shows usage information. |
 
 ```sh

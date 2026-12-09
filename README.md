@@ -105,12 +105,20 @@ Para más detalles sobre personalización avanzada, consulta [scripts/README.md]
 
    La versión Python ofrece el mismo menú con `python3 flash-sd-on-macos.py`. Ambos instaladores utilizan [installer-messages.tsv](installer-messages.tsv), que debe estar en el mismo directorio.
 
-3. En **Preparar una microSD**, revisa el identificador, nombre, capacidad y tipo de conexión de la tarjeta. Usa **Volver a detectar dispositivos** si acabas de conectar el lector o insertar la tarjeta. Al seleccionar una microSD de 16 GB, el instalador aplica el reparto automático. Para otras capacidades, te pide los tamaños de FAT32 y EXT4 en MiB y muestra los límites de la tarjeta. Pulsa **Enter** en cada campo para usar el valor sugerido. Después elige la distribución y la versión.
+3. En **Preparar una microSD**, revisa el identificador, nombre, capacidad y tipo de conexión de la tarjeta. Usa **Volver a detectar dispositivos** si acabas de conectar el lector o insertar la tarjeta. Primero elige la distribución y la versión, o tu archivo `.7z` local. El instalador verifica y extrae Linux antes de preguntar por las particiones, para conocer su tamaño real. Después muestra el mínimo de EXT4 para esa imagen y propone FAT32 más el resto para Linux, con una barra en MB, MiB y porcentajes. En tarjetas de 16 GB aplica un reparto automático que respeta ese mínimo. Para otras capacidades, pulsa **Enter** para aceptar los tamaños sugeridos.
 
    Si ya descargaste la distribución, elige **Ya tengo el archivo .7z** en el menú de versiones y pega su ruta, aunque esté en otro volumen o contenga espacios. Conserva el nombre original para que coincida con la lista oficial de sumas. El instalador verifica y extrae el archivo en una carpeta temporal junto al `.7z`, en ese mismo volumen, y conserva el original. Todavía necesita Internet para consultar las sumas oficiales y descargar Hekate.
 
-4. Revisa el destino y el tamaño de las particiones. Elige **1. Sí** para borrar esa tarjeta y grabar la imagen, o **2. No** para conservar el trabajo. **Enter** elige **No**. El instalador comprueba el destino, escribe la tabla de particiones y los datos con una barra de porcentaje y, al terminar, te pregunta si quieres leer toda la tarjeta para verificar su SHA-256 antes de expulsarla.
+4. Revisa el destino y el tamaño de las particiones. Elige **1. Sí** para borrar esa tarjeta y grabar la imagen, o **2. No** para conservar el trabajo. **Enter** elige **No**. El instalador comprueba el destino, escribe la tabla de particiones y los datos con una barra de porcentaje y, al terminar, te pregunta si quieres leer los datos de la imagen grabados en la tarjeta para verificar su SHA-256 antes de expulsarla.
 5. Inserta la tarjeta en la Switch e inicia Hekate con el método que ya uses en la consola. La tarjeta incluye `payload.bin`. En el menú de Hekate, abre **More Configs** y selecciona la entrada de Linux. Si usaste `--autoboot`, Hekate arrancará Linux automáticamente.
+
+## Imagen inicial compacta
+
+**Recomendado: reserva FAT32 para los archivos de arranque y deja el resto de la SD para Linux.** No necesitas crear en el Mac una imagen del tamaño completo de la tarjeta. El instalador conserva el tamaño inicial de EXT4 incluido en la distribución y exige una partición donde quepa completo y crea una imagen con la tabla MBR, FAT32 y ese sistema inicial. El tamaño exacto depende de la distribución: no hay un tamaño inicial fijo válido para todas.
+
+La tabla MBR ya reserva el tamaño final elegido para la partición de Linux. En el primer arranque, [Switchroot amplía el sistema de archivos EXT4](https://gitlab.com/switchroot/kernel/l4t-initramfs/-/blob/master/init) hasta llenar esa partición. Si elegiste dejar espacio sin asignar, ese espacio sigue fuera de la partición. Por ejemplo, FAT32 de 2048 MiB y un sistema inicial de 7420 MiB producen una imagen de 9469 MiB, aunque la SD sea de 128 GB.
+
+La escritura, la barra de progreso y la comprobación SHA-256 cubren únicamente los bytes de la imagen inicial. No se crea ni se verifica un relleno del tamaño de toda la SD. El Mac sigue necesitando espacio para extraer la distribución y montar la imagen; el instalador lo comprueba en cada etapa. También puede reanudar las imágenes anteriores del tamaño completo de la tarjeta.
 
 ## Continuar un trabajo anterior
 
@@ -128,7 +136,7 @@ Durante una preparación nueva, el instalador elimina las copias temporales y lo
 | `--list` | Detecta las tarjetas compatibles sin escribir en ellas. Necesita `jq`. |
 | `--autoboot` | Configura Hekate para iniciar Linux automáticamente. |
 | `--fat-mib N` | Fija el tamaño de FAT32 en MiB (mínimo 256). Si omites `--linux-mib`, EXT4 ocupa el resto. |
-| `--linux-mib N` | Fija el tamaño de EXT4 en MiB (mínimo 4096). Si omites `--fat-mib`, FAT32 ocupa el resto. |
+| `--linux-mib N` | Fija el tamaño final de EXT4 en MiB (mínimo según la imagen elegida, al menos 4096). Si omites `--fat-mib`, FAT32 ocupa el resto. |
 | `--help` | Muestra la ayuda. |
 
 ```sh
