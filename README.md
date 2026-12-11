@@ -60,6 +60,7 @@ Opciones disponibles:
 - `--with-dev` — Añadir herramientas de desarrollo (build-essential, cmake, gdb…)
 - `--with-cuda` — Añadir clang-18/lld-18 con backend NVPTX
 - `--with-hekate` — Incluir una release completa de Hekate (`bootloader/`, `payload.bin`) en el .7z
+- `--slim` — Quitar además el render por CPU (Mesa/LLVM) y la documentación de los paquetes
 
 `--flavor`, `--no-cuda`, `--no-tools` y `--no-gui` corresponden al flujo anterior basado en el escritorio oficial y ya no se admiten.
 
@@ -67,15 +68,19 @@ Opciones disponibles:
 
 Medido con `switch-bsp` 5.1.2-34+24.04, sin `--with-dev` ni `--with-hekate`:
 
-| Pieza | Tamaño |
-| --- | --- |
-| Contenido del rootfs | 910 MiB (51 346 rutas, 416 paquetes) |
-| EXT4 ajustada (`switchroot/install/l4t.00`) | 1 045 MiB |
-| `dist/switchroot-lite-noble.7z` | **216 MiB** |
+| Pieza | Sin `--slim` | Con `--slim` |
+| --- | --- | --- |
+| Contenido del rootfs | 818 MiB (28 706 rutas, 416 paquetes) | 637 MiB (28 153 rutas) |
+| EXT4 ajustada (`switchroot/install/l4t.00`) | 858 MiB | 662 MiB |
+| `dist/switchroot-lite-noble.7z` | **180 MiB** | **144 MiB** |
 
-Como referencia, los archivos oficiales de la misma versión pesan 2 060 MiB (`theofficialgman-ubuntu-unity-noble-5.1.2`) y 2 265 MiB (`theofficialgman-kubuntu-noble-5.1.2`): la Lite es ~9,5 veces más pequeña.
+Como referencia, los archivos oficiales de la misma versión pesan 2 060 MiB (`theofficialgman-ubuntu-unity-noble-5.1.2`) y 2 265 MiB (`theofficialgman-kubuntu-noble-5.1.2`): la Lite es ~11 veces más pequeña, ~14 con `--slim`.
 
-La reducción viene de dos sitios. No se instala el escritorio, y la EXT4 se dimensiona al contenido: `resize2fs -M` solo alcanza el mínimo real cuando la imagen de trabajo ya es ajustada — con una reserva del doble se queda ~800 MiB por encima —, así que `mke2fs -d` rellena la imagen desde el árbol con un 5 % de holgado y solo lo sube si no cabe todo.
+La reducción viene de tres sitios. No se instala el escritorio; la EXT4 se dimensiona al contenido (`resize2fs -M` solo alcanza el mínimo real cuando la imagen de trabajo ya es ajustada — con una reserva del doble se queda ~800 MiB por encima —, así que `mke2fs -d` rellena la imagen desde el árbol con un 5 % de holgado y solo lo sube si no cabe todo); y del rootfs salen dos cosas que el archivo no necesita dos veces: los ~126 MiB de `usr/src/linux-headers-4.9.140-l4t` que trae `switch-bsp` y la copia del bootstack que ya viaja en `switchroot/ubuntu-noble/` de FAT32 (el 7z no deduplica las dos, son 25 MiB de descarga).
+
+`--slim` quita el fallback de render por CPU: `libLLVM.so.20.1`, `libgallium*.so` y `dri/`, que son todos symlinks de `libgl1-mesa-dri`. El GL y el CUDA del Tegra no se tocan — NVIDIA registra su propio `10_nvidia.json` con `tegra-egl/libEGL_nvidia.so.0`, `nvidia_drv.so` y `libglxserver_nvidia.so`, Wayland usa `nvidia_wayland.json` (EGLStream, no GBM) y ningún binario de la imagen enlaza LLVM o gallium como `NEEDED`. Por apt no se puede: la cadena `nvidia-l4t-core` → `libegl1` → `libegl-mesa0` es una dependencia dura, así que se borran los ficheros y el metadato queda; en la Switch se deshace con `apt install --reinstall libllvm20 mesa-libgallium libgl1-mesa-dri`. También elimina los changelogs y HTML de `usr/share/doc`, conservando los `copyright`. Los iconos GTK, en cambio, no se recortan: 37 MiB descomprimidos suponían solo 3 MiB en el .7z.
+
+Lo que ya no baja más: `usr/lib/aarch64-linux-gnu/tegra` (92 MiB, son los drivers GL de NVIDIA), `libicu74` (35 MiB, los pide `libxml2`), `perl` + `git` (~70 MiB) y `cpp-13` (27 MiB, `x11-xserver-utils` lo necesita para `xrdb`). Subir la ventana sólida del 7z (`-md=128m -ms=256m`) solo aportó 1 MiB y duplica el tiempo.
 
 ### Comprobar el archivo antes de grabar
 
