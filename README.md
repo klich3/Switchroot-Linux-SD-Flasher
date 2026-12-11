@@ -38,7 +38,9 @@ La versión shell usa el Bash incluido en macOS y aprovecha el `jq` del sistema 
 
 ## Construir imagen Lite para Switch
 
-`build-ubuntu-lite.sh` usa el pipeline L4T de Switchroot para preparar un archivo Lite compatible con los dos flasheadores de macOS. El archivo incluye la configuración de arranque de la distribución y los fragmentos EXT4, pero no Hekate ni `payload.bin`; el flasheador gestiona Hekate al crear la SD.
+`build-ubuntu-lite.sh` prepara un archivo Lite compatible con los dos flasheadores de macOS. Parte de `ubuntu-base` arm64 (ya minimizada) y aplica únicamente el BSP L4T de Switchroot necesario para arrancar: `switch-bsp` (bootstack, kernel, módulos, INI de Hekate) más las utilidades del Switch. **No instala el meta-paquete de escritorio oficial**, que ocupa varios gigabytes, ni `nintendo-switch-meta` (arrastra flatpak, gnome-software, yad e ImageMagick).
+
+El archivo contiene el layout Switchroot (`bootloader/ini`, `switchroot/install` con los chunks EXT4 y `switchroot/ubuntu-noble` con el bootstack) y el `update.bin` de Hekate que trae `switch-bsp`.
 
 ### Requisitos
 
@@ -50,25 +52,52 @@ Docker Desktop arrancado, Docker Buildx y conexión a Internet.
 ./build-ubuntu-lite.sh
 ```
 
-El script ejecuta los scripts oficiales L4T dentro de Docker, aplica el BSP/kernel/drivers de Switchroot y crea `dist/switchroot-lite-noble.7z` junto a su SHA-256. El artefacto conserva los chunks EXT4 y el layout que buscan los flasheadores del repositorio.
+El script descarga la base, aplica el BSP/kernel/drivers de Switchroot dentro de Docker, empaqueta la EXT4 ajustada al contenido y crea `dist/switchroot-lite-noble.7z` junto a su SHA-256.
 
 Opciones disponibles:
-- `--flavor ubuntu-unity-desktop|kubuntu-desktop` — Base Noble soportada
 - `--work-dir DIR` — Checkout temporal del pipeline oficial
 - `--output-dir DIR` — Directorio de salida (por defecto: `dist/`)
-- `--no-cuda` — Omitir clang-18/lld-18; el runtime/driver CUDA lo aporta el BSP
-- `--no-tools` — Omitir herramientas de desarrollo
-- `--no-gui` no se admite: el pipeline base oficial actualmente genera flavors de escritorio
+- `--with-dev` — Añadir herramientas de desarrollo (build-essential, cmake, gdb…)
+- `--with-cuda` — Añadir clang-18/lld-18 con backend NVPTX
+- `--with-hekate` — Incluir una release completa de Hekate (`bootloader/`, `payload.bin`) en el .7z
+
+`--flavor`, `--no-cuda`, `--no-tools` y `--no-gui` corresponden al flujo anterior basado en el escritorio oficial y ya no se admiten.
+
+### Tamaño resultante
+
+Medido con `switch-bsp` 5.1.2-34+24.04, sin `--with-dev` ni `--with-hekate`:
+
+| Pieza | Tamaño |
+| --- | --- |
+| Contenido del rootfs | 910 MiB (51 346 rutas, 416 paquetes) |
+| EXT4 ajustada (`switchroot/install/l4t.00`) | 1 045 MiB |
+| `dist/switchroot-lite-noble.7z` | **216 MiB** |
+
+Como referencia, los archivos oficiales de la misma versión pesan 2 060 MiB (`theofficialgman-ubuntu-unity-noble-5.1.2`) y 2 265 MiB (`theofficialgman-kubuntu-noble-5.1.2`): la Lite es ~9,5 veces más pequeña.
+
+La reducción viene de dos sitios. No se instala el escritorio, y la EXT4 se dimensiona al contenido: `resize2fs -M` solo alcanza el mínimo real cuando la imagen de trabajo ya es ajustada — con una reserva del doble se queda ~800 MiB por encima —, así que `mke2fs -d` rellena la imagen desde el árbol con un 5 % de holgado y solo lo sube si no cabe todo.
+
+### Comprobar el archivo antes de grabar
+
+[scripts/verify-lite-archive.sh](scripts/verify-lite-archive.sh) revisa SHA-256 lateral, layout Switchroot, referencias del INI, numeración y tamaño de los chunks, superbloque frente a fichero, funciones de EXT4 compatibles con el kernel 4.9 y contenido de la imagen (usuario, grupos, `multi-user.target`, ssh/joycond/growfs habilitados y restos de construcción). Necesita root para montar en loop; en macOS usa el contenedor del builder:
+
+```sh
+docker run --rm --privileged -v "$PWD:/w:ro" -w /w switchroot-lite-builder \
+    bash scripts/verify-lite-archive.sh /w/dist/switchroot-lite-noble.7z
+```
 
 ### Crear la SD con la imagen personalizada
 
 Ejecuta `./flash-sd-on-macos.sh` o `python3 flash-sd-on-macos.py`, selecciona **Ubuntu Lite local** y proporciona `dist/switchroot-lite-noble.7z`. El instalador verifica el SHA-256 lateral, prepara EXT4, incorpora Hekate a FAT32 y graba la SD. No instales el `.7z` desde Hekate.
 
+Con **Ubuntu Lite local** el flasheador no descarga Hekate: la SD arranca con el `bootloader/update.bin` del archivo. Si necesitas `fusee.bin`, los `res` y el resto del release, construye con `--with-hekate`.
+
 ### Características de la imagen personalizada
 
-- BSP, kernel, controladores y configuración de arranque proceden del pipeline oficial de Switchroot
-- Escritorio reducido a Xorg + i3 y utilidades básicas
-- clang-18/lld-18 y herramientas de desarrollo opcionales
+- BSP, kernel, módulos, controladores y configuración de arranque del repositorio oficial de Switchroot (`theofficialgman/l4t-debs`)
+- Consola multi-usuario con SSH activo. Usuario `switch` / contraseña `switch`, con cambio obligatorio en el primer acceso
+- Sin entorno gráfico: en la Switch ejecuta `scripts/customize-switch.sh` para X11 + i3, o instala un escritorio con `apt install switch-unity` / `switch-kde`
+- `switchroot-growfs.service` amplía la EXT4 hasta su partición en el primer arranque, así que el archivo puede ir justo de tamaño
 - El runtime/driver CUDA depende del BSP publicado por Switchroot; el script no descarga CUDA de Jetson ni reemplaza el driver del sistema
 
 Para más detalles sobre personalización avanzada, consulta [scripts/README.md](scripts/README.md).

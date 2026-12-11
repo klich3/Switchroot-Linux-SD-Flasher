@@ -1,2 +1,5 @@
 .DS_Store
 __pycache__/
+# Salida y árbol de trabajo de build-ubuntu-lite.sh (cientos de MiB)
+/dist/
+/.build-work/
