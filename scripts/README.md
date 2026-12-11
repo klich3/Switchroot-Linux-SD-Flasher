@@ -4,6 +4,8 @@ Scripts para crear una imagen personalizada de Linux con CUDA para Nintendo Swit
 
 ## Flujo de trabajo
 
+Para crear un archivo Lite que puedan consumir los flasheadores de macOS, utiliza `../build-ubuntu-lite.sh` con Docker Desktop activo. El `.7z` resultante contiene el layout Switchroot y los fragmentos EXT4, sin Hekate; `flash-sd-on-macos.sh` y `flash-sd-on-macos.py` integran Hekate al construir la SD. Los scripts de personalización y captura siguientes son para una instalación que ya arranca en la Switch.
+
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  1. Personalizar (EN la Switch)                                         │

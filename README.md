@@ -36,17 +36,13 @@ brew install e2fsprogs sevenzip mtools jq
 
 La versión shell usa el Bash incluido en macOS y aprovecha el `jq` del sistema si está disponible. El instalador [en Python](flash-sd-on-macos.py) requiere Python 3 y las tres primeras fórmulas. Ambos usan [homebrew-deps.sh](homebrew-deps.sh) para comprobar las herramientas. [requirements.txt](requirements.txt) documenta las dependencias.
 
-## Construir imagen personalizada con CUDA
+## Construir imagen Lite para Switch
 
-Puedes crear una imagen personalizada de Switch Linux con CUDA 10.0, clang-18, controladores de Nintendo Switch y herramientas de desarrollo directamente desde macOS.
+`build-ubuntu-lite.sh` usa el pipeline L4T de Switchroot para preparar un archivo Lite compatible con los dos flasheadores de macOS. El archivo incluye la configuración de arranque de la distribución y los fragmentos EXT4, pero no Hekate ni `payload.bin`; el flasheador gestiona Hekate al crear la SD.
 
 ### Requisitos
 
-```sh
-brew install sevenzip mtools jq
-```
-
-Además, necesitas Docker Desktop instalado y funcionando: https://www.docker.com/products/docker-desktop
+Docker Desktop arrancado, Docker Buildx y conexión a Internet.
 
 ### Construir la imagen
 
@@ -54,38 +50,26 @@ Además, necesitas Docker Desktop instalado y funcionando: https://www.docker.co
 ./build-ubuntu-lite.sh
 ```
 
-El script:
-1. Crea una imagen Ubuntu desde cero (no usa imágenes pre-construidas)
-2. Descarga Ubuntu Base arm64 (rootfs mínimo)
-3. Usa Docker para configurar el sistema y trabajar con EXT4
-4. Descarga e instala paquetes L4T de switchroot
-5. Instala CUDA 10.0, clang-18, drivers de Switch y herramientas de desarrollo
-6. Crea una imagen `.img` lista para flashear en `dist/`
+El script ejecuta los scripts oficiales L4T dentro de Docker, aplica el BSP/kernel/drivers de Switchroot y crea `dist/switchroot-lite-noble.7z` junto a su SHA-256. El artefacto conserva los chunks EXT4 y el layout que buscan los flasheadores del repositorio.
 
 Opciones disponibles:
-- `--size-gib N` — Tamaño de la partición EXT4 (por defecto: 6 GiB)
-- `--output FILE` — Nombre del archivo de imagen
-- `--no-cuda` — No instalar CUDA (ahorra ~500 MB)
-- `--no-gui` — No instalar entorno gráfico (ahorra ~800 MB)
+- `--flavor ubuntu-unity-desktop|kubuntu-desktop` — Base Noble soportada
+- `--work-dir DIR` — Checkout temporal del pipeline oficial
+- `--output-dir DIR` — Directorio de salida (por defecto: `dist/`)
+- `--no-cuda` — Omitir clang-18/lld-18; el runtime/driver CUDA lo aporta el BSP
+- `--no-tools` — Omitir herramientas de desarrollo
+- `--no-gui` no se admite: el pipeline base oficial actualmente genera flavors de escritorio
 
-### Flashear la imagen personalizada
+### Crear la SD con la imagen personalizada
 
-Después de construir la imagen, usa el instalador con la opción de archivo local:
-
-```sh
-./flash-sd-on-macos.sh
-```
-
-En el menú de distribución, selecciona **Ya tengo el archivo .img** y elige el archivo `dist/ubuntu-switch-lite.img` que acabas de crear.
+Ejecuta `./flash-sd-on-macos.sh` o `python3 flash-sd-on-macos.py`, selecciona **Ubuntu Lite local** y proporciona `dist/switchroot-lite-noble.7z`. El instalador verifica el SHA-256 lateral, prepara EXT4, incorpora Hekate a FAT32 y graba la SD. No instales el `.7z` desde Hekate.
 
 ### Características de la imagen personalizada
 
-- **Construida desde cero** — No usa imágenes pre-construidas de switchroot
-- **CUDA 10.0** con clang-18 NVPTX para compilación nativa (sm_53)
-- **Controladores completos** de Nintendo Switch (Joy-Con, dock, audio)
-- **Herramientas de desarrollo** (git, cmake, python3, build-essential)
-- **Entorno gráfico mínimo** (X11 + i3 window manager)
-- **Optimizada para tamaño** — ~3-4 GB comprimido
+- BSP, kernel, controladores y configuración de arranque proceden del pipeline oficial de Switchroot
+- Escritorio reducido a Xorg + i3 y utilidades básicas
+- clang-18/lld-18 y herramientas de desarrollo opcionales
+- El runtime/driver CUDA depende del BSP publicado por Switchroot; el script no descarga CUDA de Jetson ni reemplaza el driver del sistema
 
 Para más detalles sobre personalización avanzada, consulta [scripts/README.md](scripts/README.md).
 

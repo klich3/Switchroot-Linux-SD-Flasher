@@ -319,7 +319,7 @@ def choose_local_archive(official):
         path = normalize_path(entered)
         if not path.is_file() or not os.access(path, os.R_OK):
             print(msg("local_unreadable"))
-        elif path.name not in official:
+        elif path.name not in official and not path.name.startswith("switchroot-lite-"):
             print(msg("local_not_listed", path.name))
         else:
             return path
@@ -404,19 +404,21 @@ def merge(install, out):
         if f.read(2) != b"\x53\xef":
             raise RuntimeError(msg("ext4_magic"))
 
-def prepare_boot(root, hekate, stage, autoboot):
+def prepare_boot(root, hekate, stage, autoboot, include_hekate=True):
     for name in ("bootloader", "switchroot"):
         if not (root/name).is_dir():
             raise RuntimeError(msg("missing_component", name))
     shutil.copytree(root/"bootloader", stage/"bootloader")
-    shutil.copytree(hekate/"bootloader", stage/"bootloader", dirs_exist_ok=True)
+    if include_hekate:
+        shutil.copytree(hekate/"bootloader", stage/"bootloader", dirs_exist_ok=True)
     shutil.copytree(root/"switchroot", stage/"switchroot",
                     ignore=lambda p,n: ["install"] if pathlib.Path(p).name == "switchroot" else [])
-    payloads = list(hekate.glob("hekate_ctcaer_*.bin"))
-    if len(payloads) != 1:
-        raise RuntimeError(msg("hekate_payload"))
-    shutil.copy2(payloads[0], stage/"payload.bin")
-    shutil.copy2(payloads[0], stage/payloads[0].name)
+    if include_hekate:
+        payloads = list(hekate.glob("hekate_ctcaer_*.bin"))
+        if len(payloads) != 1:
+            raise RuntimeError(msg("hekate_payload"))
+        shutil.copy2(payloads[0], stage/"payload.bin")
+        shutil.copy2(payloads[0], stage/payloads[0].name)
     entries = []
     for ini in (stage/"bootloader"/"ini").glob("*.ini"):
         content = ini.read_text(encoding="utf-8-sig")
@@ -429,14 +431,7 @@ def prepare_boot(root, hekate, stage, autoboot):
     if len(labels) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", labels[0].strip()):
         raise RuntimeError(msg("ext4_label"))
     label = labels[0].strip()
-    # Preserve all distribution keys, but remove any eMMC/explicit device override.
-    content = re.sub(r"(?m)^(?:emmc|rootdev)\s*=.*(?:\r?\n|$)", "", content)
-    ini.write_text(content)
-    config = "[config]\nautoboot=0\nautoboot_list=0\nbootwait=3\n"
-    if autoboot:
-        # Copy original Linux entry into main launch list; keep original in More Configs.
-        config = "[config]\nautoboot=1\nautoboot_list=0\nbootwait=3\n\n" + content
-    (stage/"bootloader"/"hekate_ipl.ini").write_text(config)
+    # Keep Switchroot's distro INI untouched: the caller owns Hekate configuration.
     return label
 
 def mbr(fat_sectors, linux_sectors):
@@ -625,10 +620,35 @@ def main():
     linux_size = linux_mib * MIB
     tools = brew_dependencies()
     print(msg("distribution"))
-    title, folder, pattern = choose(DISTROS, lambda x:x[0])
-    release_url = BASE + folder + "/"
-    official = release_checksums(release_url, pattern)
-    name, local_archive = choose_archive(official)
+    choices = [item[0] for item in DISTROS] + ["Ubuntu Lite local"]
+    selected = choose(range(len(choices)), choices.__getitem__)
+    local_lite_selected = selected == len(DISTROS)
+    if local_lite_selected:
+        title, local_archive = "Ubuntu Lite local", choose_local_archive({})
+        if local_archive is None:
+            return
+        if not local_archive.name.startswith("switchroot-lite-"):
+            raise RuntimeError("El nombre del archivo Lite debe comenzar por switchroot-lite-")
+        release_url = ""
+        official = {}
+        name = local_archive.name
+    else:
+        title, folder, pattern = DISTROS[selected]
+        release_url = BASE + folder + "/"
+        official = release_checksums(release_url, pattern)
+        name, local_archive = choose_archive(official)
+    # Locally built Lite archives carry a detached checksum beside the archive.
+    # They use the same Switchroot install layout but are not in upstream hashes.txt.
+    if local_lite_selected:
+        checksum_file = local_archive.with_suffix(local_archive.suffix + ".sha256")
+        try:
+            fields = checksum_file.read_text(encoding="ascii").split()
+            if not fields or not re.fullmatch(r"[0-9a-fA-F]{64}", fields[0]):
+                raise ValueError("bad checksum file")
+            official[name] = fields[0].lower()
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("El archivo Lite necesita un SHA-256 lateral: "
+                               f"{checksum_file}") from exc
     work_parent = local_archive.parent if local_archive is not None else None
     with work_directory(work_parent) as w:
         archive = w/name
@@ -651,21 +671,25 @@ def main():
         linux = w/"linux.raw"
         merge(install,linux)
         shutil.rmtree(install)
-        print(msg("downloading", "Hekate"), flush=True)
-        release = json.loads(get("https://api.github.com/repos/CTCaer/hekate/releases/latest"))
-        assets = [x for x in release["assets"] if re.fullmatch(r"hekate_ctcaer_.*\.zip",x["name"],re.I)]
-        if len(assets)!=1:
-            raise RuntimeError(msg("hekate_zip"))
-        asset = assets[0]
-        hz = w/"hekate.zip"
-        download(asset["browser_download_url"],hz)
-        if asset.get("digest","") and asset["digest"] != "sha256:"+digest(hz):
-            raise RuntimeError(msg("hekate_hash"))
-        hdir=w/"hekate"; hdir.mkdir()
-        run(tools["7zz"],"x","-y",f"-o{hdir}",hz)
-        hz.unlink()
+        hdir = w/"hekate"
+        if not local_lite_selected:
+            print(msg("downloading", "Hekate"), flush=True)
+            release = json.loads(get("https://api.github.com/repos/CTCaer/hekate/releases/latest"))
+            assets = [x for x in release["assets"] if re.fullmatch(r"hekate_ctcaer_.*\.zip",x["name"],re.I)]
+            if len(assets)!=1:
+                raise RuntimeError(msg("hekate_zip"))
+            asset = assets[0]
+            hz = w/"hekate.zip"
+            download(asset["browser_download_url"],hz)
+            if asset.get("digest","") and asset["digest"] != "sha256:"+digest(hz):
+                raise RuntimeError(msg("hekate_hash"))
+            hdir.mkdir()
+            run(tools["7zz"],"x","-y",f"-o{hdir}",hz)
+            hz.unlink()
+        else:
+            hdir.mkdir()
         stage=w/"fat-files"; stage.mkdir()
-        label=prepare_boot(root,hdir,stage,args.autoboot)
+        label=prepare_boot(root,hdir,stage,args.autoboot,include_hekate=not local_lite_selected)
         shutil.rmtree(rootdir)
         shutil.rmtree(hdir)
         fsck(tools["e2fsck"],linux)

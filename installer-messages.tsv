@@ -19,6 +19,9 @@ local_archive	Ya tengo el archivo .7z	I already have the .7z file	У меня у
 local_path	Pega la ruta del archivo .7z (Enter para volver): 	Paste the path to the .7z file (Enter to go back): 	Вставьте путь к файлу .7z (Enter — назад): 
 local_unreadable	No se puede leer el archivo en esa ruta.	The file at that path cannot be read.	Не удалось прочитать файл по указанному пути.
 local_not_listed	%s no figura en las sumas oficiales de esta distribución. Usa el nombre original del archivo.	%s is not in this distribution's official checksum list. Use the original filename.	Файла %s нет в официальном списке контрольных сумм этого дистрибутива. Используйте исходное имя файла.
+local_checksum_missing	No se encontró el SHA-256 junto al archivo: %s	Could not find the SHA-256 file next to the archive: %s	Не найден файл SHA-256 рядом с архивом: %s
+local_checksum_invalid	El archivo SHA-256 debe comenzar con 64 caracteres hexadecimales.	The SHA-256 file must start with 64 hexadecimal characters.	Файл SHA-256 должен начинаться с 64 шестнадцатеричных символов.
+local_lite_name	El nombre de la imagen Lite debe comenzar por switchroot-lite-.	The Lite image filename must start with switchroot-lite-.	Имя Lite-образа должно начинаться с switchroot-lite-.
 using_local	Usando el archivo local %s	Using local file %s	Используется локальный файл %s
 work_directory	Carpeta temporal de extracción y preparación: %s	Temporary folder for extraction and preparation: %s	Временная папка для распаковки и подготовки: %s
 local_copy_failed	No se pudo copiar el archivo al directorio temporal.	Could not copy the file to the temporary directory.	Не удалось скопировать файл во временный каталог.

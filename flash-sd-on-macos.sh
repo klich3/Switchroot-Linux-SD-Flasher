@@ -316,6 +316,11 @@ choose_local_archive() {
                 return 0
             fi
         done
+        if [[ ${path##*/} == switchroot-lite-*.7z ]]; then
+            local_archive=$path
+            choice=${#releases[@]}
+            return 0
+        fi
         say local_not_listed "${path##*/}"
     done
 }
@@ -532,39 +537,66 @@ prepare_image() {
     dependencies=$(brew_dependencies partition) || exit 1
     IFS=$'\t' read -r e2fsck resize2fs e2label sevenzip mformat mcopy <<< "$dependencies"
 
-    distros=('Ubuntu 22.04 Jammy' 'Kubuntu 24.04 Noble' 'Ubuntu Unity 24.04 Noble')
+    distros=('Ubuntu 22.04 Jammy' 'Kubuntu 24.04 Noble' 'Ubuntu Unity 24.04 Noble' 'Ubuntu Lite local')
     folders=(ubuntu-jammy ubuntu-noble ubuntu-noble)
     prefixes=(theofficialgman-ubuntu-jammy theofficialgman-kubuntu-noble theofficialgman-ubuntu-unity-noble)
     say distribution
     choose "${distros[@]}"
     distro=${distros[choice]}
-    release_url=$BASE/${folders[choice]}
-    release_pattern="^${prefixes[choice]}-[A-Za-z0-9._-]+\.7z$"
-    manifest=$(fetch -sS "$release_url/hashes.txt") || die manifest_failed
     releases=()
     release_hashes=()
-    while IFS=$' \t' read -r hash file; do
-        file=${file#\*}
-        if [[ $file =~ $release_pattern && $hash =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
-            releases+=("$file")
-            release_hashes+=("$hash")
-        fi
-    done <<< "$(printf '%s\n' "$manifest" | tr -d '\r' | sort -rk2)"
-    [[ -n ${releases[0]-} ]] || die no_checked_releases
     local_archive=
-    while :; do
+    local_lite=0
+    if (( choice == 3 )); then
+        local_lite=1
         say release
-        choose "${releases[@]}" "$(msg local_archive)"
-        if (( choice < ${#releases[@]} )) || choose_local_archive; then
+        choose_local_archive || cancel
+        archive_name=${local_archive##*/}
+        checksum_file=$local_archive.sha256
+        [[ -r $checksum_file ]] || die local_checksum_missing "$checksum_file"
+        expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
+        [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
+        expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+        algorithm=256
+    else
+        release_url=$BASE/${folders[choice]}
+        release_pattern="^${prefixes[choice]}-[A-Za-z0-9._-]+\.7z$"
+        manifest=$(fetch -sS "$release_url/hashes.txt") || die manifest_failed
+        while IFS=$' \t' read -r hash file; do
+            file=${file#\*}
+            if [[ $file =~ $release_pattern && $hash =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+                releases+=("$file")
+                release_hashes+=("$hash")
+            fi
+        done <<< "$(printf '%s\n' "$manifest" | tr -d '\r' | sort -rk2)"
+        [[ -n ${releases[0]-} ]] || die no_checked_releases
+        while :; do
+            say release
+            choose "${releases[@]}" "$(msg local_archive)"
+            if (( choice < ${#releases[@]} )); then
+                archive_name=${releases[choice]}
+                expected=${release_hashes[choice]}
+                break
+            fi
+            choose_local_archive || continue
+            if (( choice < ${#releases[@]} )); then
+                archive_name=${releases[choice]}
+                expected=${release_hashes[choice]}
+                break
+            fi
+            archive_name=${local_archive##*/}
+            [[ $archive_name == switchroot-lite-*.7z ]] || { say local_lite_name; continue; }
+            checksum_file=$local_archive.sha256
+            [[ -r $checksum_file ]] || die local_checksum_missing "$checksum_file"
+            expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
+            [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
+            expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+            local_lite=1
             break
-        fi
-    done
-    archive_name=${releases[choice]}
-    expected=${release_hashes[choice]}
-    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
-    algorithm=256
-    if (( ${#expected} == 40 )); then
-        algorithm=1
+        done
+        expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+        algorithm=256
+        if (( ${#expected} == 40 )); then algorithm=1; fi
     fi
 
     work_parent=${TMPDIR:-/tmp}
@@ -638,6 +670,7 @@ prepare_image() {
     mv -- "$root/bootloader" "$root/switchroot" "$stage/"
     rm -rf -- "$work/distro"
 
+    if (( ! local_lite )); then
     say downloading Hekate
     release=$(fetch -sS "$HEKATE_API")
     asset=$("$jq" -ce '
@@ -702,6 +735,9 @@ prepare_image() {
         fi
     } > "$stage/bootloader/hekate_ipl.ini"
     rm -- "$install_paths" "$linux_entry" "$work/normalized.ini"
+    else
+        rm -- "$install_paths"
+    fi
 
     check_ext4 "$linux"
     "$e2label" "$linux" "$label"
