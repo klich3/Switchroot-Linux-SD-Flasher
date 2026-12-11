@@ -6,9 +6,17 @@ export LC_ALL=C
 image=$1
 device=$2
 total=$3
-[[ -f $image && -c $device && $(stat -f %z "$image") == "$total" ]] || exit 2
+[[ -f $image && -c $device ]] || exit 2
+image_size=$(stat -f %z "$image")
+(( image_size > 0 && image_size <= total && image_size % 512 == 0 && total % 512 == 0 )) || exit 2
 interactive=0
 [[ ! -t 2 ]] || interactive=1
+
+# Validar sudo al inicio para evitar que expire durante la operación
+if ! /usr/bin/sudo -v; then
+    echo "ERROR: Se requieren permisos de administrador" >&2
+    exit 1
+fi
 
 draw() {
     local bar=$1
@@ -20,7 +28,7 @@ draw() {
 }
 
 if ! /usr/bin/sudo /bin/dd "if=$image" "of=$device" bs=4m status=progress 2>&1 |
-    awk -v total="$total" -v interactive="$interactive" '
+    awk -v total="$image_size" -v interactive="$interactive" '
         function bar(percent,    filled, i) {
             filled = int(25 * percent / 100)
             if (interactive) printf "\r"
@@ -48,5 +56,14 @@ if ! /usr/bin/sudo /bin/dd "if=$image" "of=$device" bs=4m status=progress 2>&1 |
         printf '\n' >&2
     fi
     exit 1
+fi
+# Clear any old backup GPT outside the compact image, which could override the MBR.
+if (( total > image_size )); then
+    tail_sectors=$(((total - image_size) / 512))
+    (( tail_sectors <= 33 )) || tail_sectors=33
+    if (( tail_sectors > 0 )); then
+        /usr/bin/sudo /bin/dd if=/dev/zero "of=$device" bs=512 \
+            "seek=$((total / 512 - tail_sectors))" "count=$tail_sectors" conv=notrunc 2>/dev/null
+    fi
 fi
 draw '[#########################] 100%'

@@ -73,6 +73,7 @@ def usage(program):
     ):
         print(f"  {option:<15} {msg(description)}")
     print()
+    print(msg("compact_recommendation"))
     print(msg("erase_warning"))
 
 class InstallerArguments(argparse.ArgumentParser):
@@ -104,32 +105,54 @@ def read_partition_size(name, minimum, maximum, suggested):
                 return size
         print(msg("size_range", minimum, maximum))
 
-def select_layout(total_size, fat_mib, linux_mib):
+def select_layout(total_size, fat_mib, linux_mib, linux_min_mib=MIN_LINUX_MIB):
     if total_size // SECTOR > MAX_MBR_SECTORS:
         raise RuntimeError(msg("mbr_size"))
     usable_mib = (total_size - FAT_START * SECTOR) // MIB
+    if usable_mib < MIN_FAT_MIB + linux_min_mib:
+        raise RuntimeError(msg("image_linux_min", linux_min_mib))
+    print(msg("compact_recommendation"))
     if fat_mib is None and linux_mib is None:
         if 14_000_000_000 <= total_size < 17_000_000_000:
-            fat_mib = 2048
+            fat_mib = min(2048, usable_mib - linux_min_mib)
             linux_mib = usable_mib - fat_mib
-            print(msg("layout_16"))
+            print(msg("layout_16", fat_mib))
         else:
             print(msg("layout_available", usable_mib))
-            fat_mib = read_partition_size("FAT32", MIN_FAT_MIB, usable_mib - MIN_LINUX_MIB, 1024)
+            print(msg("layout_preview"))
+            suggested_fat = min(1024, usable_mib - linux_min_mib)
+            show_layout(suggested_fat, usable_mib - suggested_fat, 0, linux_min_mib)
+            print(msg("layout_remainder", linux_min_mib))
+            fat_mib = read_partition_size("FAT32", MIN_FAT_MIB, usable_mib - linux_min_mib, suggested_fat)
             remaining = usable_mib - fat_mib
-            linux_mib = read_partition_size("EXT4", MIN_LINUX_MIB, remaining, remaining)
+            print(msg("layout_preview"))
+            show_layout(fat_mib, remaining, 0, linux_min_mib)
+            linux_mib = read_partition_size("EXT4", linux_min_mib, remaining, remaining)
     elif fat_mib is None:
         fat_mib = usable_mib - linux_mib
     elif linux_mib is None:
         linux_mib = usable_mib - fat_mib
-    if fat_mib < MIN_FAT_MIB or linux_mib < MIN_LINUX_MIB or fat_mib + linux_mib > usable_mib:
+    if linux_mib < linux_min_mib:
+        raise RuntimeError(msg("image_linux_min", linux_min_mib))
+    if fat_mib < MIN_FAT_MIB or fat_mib + linux_mib > usable_mib:
         raise RuntimeError(msg("partition_layout", usable_mib))
     return fat_mib, linux_mib, usable_mib - fat_mib - linux_mib
 
-def show_layout(fat_mib, linux_mib, unused_mib):
-    print(f"FAT32: {fat_mib} MiB | EXT4: {linux_mib} MiB")
+def show_layout(fat_mib, linux_mib, unused_mib, linux_min_mib=MIN_LINUX_MIB):
+    total = fat_mib + linux_mib + unused_mib
+    print(msg("layout_minimums", MIN_FAT_MIB, f"{MIN_FAT_MIB * MIB / 1e6:.2f}",
+              linux_min_mib, f"{linux_min_mib * MIB / 1e6:.2f}"))
+    print(msg("layout_units"))
+    # Reserve a visible cell for small partitions; the numeric percentages are exact.
+    fat_end = max(1, min(39 - (unused_mib > 0), (fat_mib * 40 + total // 2) // total))
+    linux_end = max(fat_end + 1, min(40 - (unused_mib > 0),
+                                   ((fat_mib + linux_mib) * 40 + total // 2) // total))
+    print("[" + "F" * fat_end + "E" * (linux_end - fat_end) + "." * (40 - linux_end) + "]")
+    for symbol, name, size in (("F", "FAT32", fat_mib), ("E", "EXT4", linux_mib)):
+        print(f"  {symbol} {name}: {size * MIB / 1e6:.2f} MB ({size} MiB) | {size * 100 / total:.2f}%")
     if unused_mib > 0:
-        print(msg("unallocated", unused_mib))
+        print(f"  . {msg('unallocated', unused_mib)} "
+              f"| {unused_mib * MIB / 1e6:.2f} MB | {unused_mib * 100 / total:.2f}%")
 
 def run(*args, capture=False):
     args = [str(a) for a in args]
@@ -446,6 +469,10 @@ def mbr(fat_sectors, linux_sectors):
     return data
 
 def make_image(out, fat, linux, fat_size, linux_size, total_size):
+    # MBR describes the final SD layout; only store the initial filesystem bytes.
+    image_size = FAT_START * SECTOR + fat_size + linux.stat().st_size
+    if image_size > FAT_START * SECTOR + fat_size + linux_size or image_size > total_size:
+        raise RuntimeError(msg("partition_layout", (total_size - FAT_START * SECTOR) // MIB))
     with out.open("wb") as f:
         f.write(mbr(fat_size//SECTOR, linux_size//SECTOR))
         f.seek(FAT_START * SECTOR)
@@ -454,26 +481,34 @@ def make_image(out, fat, linux, fat_size, linux_size, total_size):
             with p.open("rb") as src:
                 shutil.copyfileobj(src, f, CHUNK)
             p.unlink()
-        f.truncate(total_size)
+        f.truncate(image_size)
 
 def read_checkpoint(directory):
     with (directory / CHECKPOINT).open(encoding="utf-8") as file:
         details = json.load(file)
-    if not isinstance(details, dict) or type(details.get("version")) is not int or details["version"] != 1:
+    if not isinstance(details, dict) or type(details.get("version")) is not int or details["version"] not in (1, 2):
         raise ValueError("Invalid checkpoint version")
     total_size, fat_mib, linux_mib = (
         details.get(key) for key in ("total_size", "fat_mib", "linux_mib")
     )
     expected = details.get("sha256")
     image = directory / "switchroot.img"
+    image_size = details.get("image_size") if details["version"] == 2 else total_size
     if (any(type(value) is not int for value in (total_size, fat_mib, linux_mib))
+            or type(image_size) is not int
             or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
             or total_size < 8 * GIB or total_size % SECTOR or total_size // SECTOR > MAX_MBR_SECTORS
             or fat_mib < MIN_FAT_MIB or linux_mib < MIN_LINUX_MIB
             or FAT_START * SECTOR + (fat_mib + linux_mib) * MIB > total_size
-            or not image.is_file() or image.stat().st_size != total_size
+            or (details["version"] == 2 and (
+                image_size % MIB
+                or not FAT_START * SECTOR + (fat_mib + MIN_LINUX_MIB) * MIB <= image_size
+                       <= FAT_START * SECTOR + (fat_mib + linux_mib) * MIB))
+            or image_size > total_size
+            or not image.is_file() or image.stat().st_size != image_size
             or not os.access(image, os.R_OK)):
         raise ValueError("Invalid checkpoint layout")
+    details["image_size"] = image_size
     return details
 
 def choose_resume_directory():
@@ -491,7 +526,8 @@ def choose_resume_directory():
             print(msg("checkpoint_invalid"))
 
 def save_checkpoint(directory, total_size, fat_mib, linux_mib, expected):
-    details = dict(version=1, total_size=total_size, fat_mib=fat_mib,
+    details = dict(version=2, total_size=total_size, fat_mib=fat_mib,
+                   image_size=(directory / "switchroot.img").stat().st_size,
                    linux_mib=linux_mib, sha256=expected)
     pending = directory / (CHECKPOINT + ".tmp")
     pending.write_text(json.dumps(details) + "\n", encoding="utf-8")
@@ -520,7 +556,7 @@ def resume_image(directory, details, card):
     expected_mbr = mbr(fat_mib * MIB // SECTOR, linux_mib * MIB // SECTOR)
     with image.open("rb") as file:
         valid_header = file.read(SECTOR) == expected_mbr
-    if not valid_header or image.stat().st_size != details["total_size"]:
+    if not valid_header or image.stat().st_size != details.get("image_size", details["total_size"]):
         raise RuntimeError(msg("checkpoint_invalid"))
     if confirm_yes_no("verify_image_prompt", "1"):
         print(msg("resume_checking", directory), flush=True)
@@ -534,7 +570,13 @@ def flash_image(image, card, fat_mib, linux_mib, expected):
     usable_mib = (card["TotalSize"] - FAT_START * SECTOR) // MIB
     print()
     print(msg("target", card_label(card)))
-    show_layout(fat_mib, linux_mib, usable_mib - fat_mib - linux_mib)
+    image_size = image.stat().st_size
+    linux_min_mib = MIN_LINUX_MIB
+    if image_size < card["TotalSize"]:
+        linux_min_mib = max(MIN_LINUX_MIB, (image_size - FAT_START * SECTOR) // MIB - fat_mib)
+    show_layout(fat_mib, linux_mib, usable_mib - fat_mib - linux_mib, linux_min_mib)
+    if image_size < card["TotalSize"]:
+        print(msg("compact_image", image_size // MIB, linux_mib))
     print(msg("erase_warning"))
     writer = pathlib.Path(__file__).resolve().with_name("write-sd.sh")
     if not writer.is_file():
@@ -562,9 +604,9 @@ def flash_image(image, card, fat_mib, linux_mib, expected):
     if confirm_yes_no("verify_card_prompt", "1"):
         print(msg("verifying"), flush=True)
         h = hashlib.sha256()
-        # Read through the last sector, including any trailing alignment padding.
+        # Compact images cover only the written prefix; legacy images cover the full card.
         with subprocess.Popen(["/usr/bin/sudo", "/bin/dd", f"if={raw}", "bs=1m",
-                               f"count={(card['TotalSize'] + MIB - 1) // MIB}"],
+                               f"count={(image_size + MIB - 1) // MIB}"],
                               stdout=subprocess.PIPE) as process:
             for block in iter(lambda: process.stdout.read(CHUNK), b""):
                 h.update(block)
@@ -614,10 +656,6 @@ def main():
         resume_image(*checkpoint, d)
         return
     print()
-    fat_mib, linux_mib, unused_mib = select_layout(d["TotalSize"], fat_mib, linux_mib)
-    show_layout(fat_mib, linux_mib, unused_mib)
-    fat_size = fat_mib * MIB
-    linux_size = linux_mib * MIB
     tools = brew_dependencies()
     print(msg("distribution"))
     choices = [item[0] for item in DISTROS] + ["Ubuntu Lite local"]
@@ -671,6 +709,12 @@ def main():
         linux = w/"linux.raw"
         merge(install,linux)
         shutil.rmtree(install)
+        linux_min_mib = max(MIN_LINUX_MIB, (linux.stat().st_size + MIB - 1) // MIB)
+        print(msg("selected_image_size", linux_min_mib, f"{linux_min_mib * MIB / 1e6:.2f}"))
+        fat_mib, linux_mib, unused_mib = select_layout(d["TotalSize"], fat_mib, linux_mib, linux_min_mib)
+        show_layout(fat_mib, linux_mib, unused_mib, linux_min_mib)
+        fat_size = fat_mib * MIB
+        linux_size = linux_mib * MIB
         hdir = w/"hekate"
         if not local_lite_selected:
             print(msg("downloading", "Hekate"), flush=True)
@@ -694,10 +738,13 @@ def main():
         shutil.rmtree(hdir)
         fsck(tools["e2fsck"],linux)
         run(tools["e2label"],linux,label)
-        # Explicit size in KiB; resize2fs can grow or shrink a regular image.
-        require_space(w, linux_size - linux.stat().st_size, "space_partitions")
-        run(tools["resize2fs"],linux,f"{linux_size//1024}K")
-        with linux.open("r+b") as f: f.truncate(linux_size)
+        # Keep the distribution's initial filesystem. Switchroot grows it on boot.
+        initial_mib = min(linux_mib, max(MIN_LINUX_MIB, (linux.stat().st_size + MIB - 1) // MIB))
+        initial_size = initial_mib * MIB
+        require_space(w, initial_size - linux.stat().st_size, "space_partitions")
+        if initial_size != linux.stat().st_size:
+            run(tools["resize2fs"], linux, f"{initial_size//1024}K")
+        with linux.open("r+b") as f: f.truncate(initial_size)
         fsck(tools["e2fsck"],linux)
         fat=w/"fat.raw"
         require_space(w, fat_size, "space_partitions")
