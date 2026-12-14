@@ -38,7 +38,7 @@ if [[ -s $side ]]; then
     if [[ $actual == "$claimed" && ${#claimed} == 64 ]]; then ok "sha256 coincide ($claimed)"
     else bad "sha256 no coincide: $actual vs $claimed"; fi
 else
-    bad "falta $side (los flasheadores lo exigen en modo Lite local)"
+    echo "WARN  no hay $side — se omite la comprobación de checksum"
 fi
 
 7z x -y "-o$W/arc" "$archive" >/dev/null || { echo "no se pudo extraer"; exit 1; }

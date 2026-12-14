@@ -590,10 +590,13 @@ prepare_image() {
         choose_local_archive || cancel
         archive_name=${local_archive##*/}
         checksum_file=$local_archive.sha256
-        [[ -r $checksum_file ]] || die local_checksum_missing "$checksum_file"
-        expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
-        [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
-        expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+        if [[ -r $checksum_file ]]; then
+            expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
+            [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
+            expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+        else
+            expected=
+        fi
         algorithm=256
     else
         release_url=$BASE/${folders[choice]}
@@ -624,10 +627,13 @@ prepare_image() {
             archive_name=${local_archive##*/}
             [[ $archive_name == switchroot-lite-*.7z ]] || { say local_lite_name; continue; }
             checksum_file=$local_archive.sha256
-            [[ -r $checksum_file ]] || die local_checksum_missing "$checksum_file"
-            expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
-            [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
-            expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+            if [[ -r $checksum_file ]]; then
+                expected=$(awk 'NR == 1 {print $1}' "$checksum_file")
+                [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || die local_checksum_invalid
+                expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+            else
+                expected=
+            fi
             local_lite=1
             break
         done
@@ -653,11 +659,15 @@ prepare_image() {
         say downloading "$distro ($archive_name)"
         fetch --output "$archive" "$release_url/$archive_name"
     fi
-    [[ $(checksum "$algorithm" < "$archive") == "$expected" ]] || die checksum_bad
-    if (( algorithm == 1 )); then
-        say checksum_ok SHA-1
+    if [[ -n $expected ]]; then
+        [[ $(checksum "$algorithm" < "$archive") == "$expected" ]] || die checksum_bad
+        if (( algorithm == 1 )); then
+            say checksum_ok SHA-1
+        else
+            say checksum_ok SHA-256
+        fi
     else
-        say checksum_ok SHA-256
+        say checksum_skipped
     fi
     local expanded_size
     expanded_size=$(archive_expanded_size "$sevenzip" "$archive") || die archive_size_failed
@@ -781,6 +791,17 @@ prepare_image() {
     rm -- "$install_paths" "$linux_entry" "$work/normalized.ini"
     else
         rm -- "$install_paths"
+        lite_ini=$(find "$stage/bootloader/ini" -maxdepth 1 -name 'L4T-*.ini' 2>/dev/null | head -1)
+        if [[ -n $lite_ini && -s $lite_ini ]]; then
+            label=$(awk -F= '
+                /^[[:space:]]*id[[:space:]]*=/ {
+                    sub(/^[[:space:]]*/, "", $2)
+                    sub(/[[:space:]]*$/, "", $2)
+                    if (NF == 2) print $2
+                }
+            ' "$lite_ini")
+        fi
+        [[ $label =~ ^[A-Za-z0-9_-]{1,16}$ ]] || label=SWR-NOB
     fi
 
     check_ext4 "$linux"

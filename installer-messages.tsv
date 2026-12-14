@@ -71,6 +71,7 @@ space_image	crear la imagen final	build the final image	создание ито�
 downloading	Descargando %s	Downloading %s	Загрузка %s
 checksum_bad	La suma oficial de la distribución no coincide.	The distribution checksum does not match the official checksum.	Контрольная сумма дистрибутива не совпадает с официальной.
 checksum_ok	Suma oficial %s verificada.	Official %s checksum verified.	Официальная контрольная сумма %s подтверждена.
+checksum_skipped	Sin archivo .sha256: se omite la verificación.	No .sha256 file: skipping checksum verification.	Файл .sha256 не найден: проверка контрольной суммы пропущена.
 install_dir_missing	No se encontró el directorio switchroot/install.	The switchroot/install directory was not found.	Каталог switchroot/install не найден.
 install_dir_multiple	Se encontró más de un directorio switchroot/install.	Found more than one switchroot/install directory.	Найдено несколько каталогов switchroot/install.
 install_dir_layout	No se reconoce la estructura switchroot/install.	The switchroot/install layout was not recognized.	Структура каталога switchroot/install не распознана.
